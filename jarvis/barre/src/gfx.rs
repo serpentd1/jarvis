@@ -784,6 +784,28 @@ pub fn calque(w: u32, h: u32) -> Option<Pixmap> {
     }
 }
 
+/// Pose un calque de même taille (alpha prémultiplié) sur l'image, avec l'opacité `alpha` (0 à 1).
+/// Fait à la main : les pixels transparents du calque (presque tous) sont sautés tout de suite.
+pub fn fondre(dst: &mut Pixmap, src: &Pixmap, alpha: f32) {
+    if dst.width() != src.width() || dst.height() != src.height() {
+        return;
+    }
+    let k = alpha.clamp(0.0, 1.0);
+    if k <= 0.0 {
+        return;
+    }
+    let d = dst.data_mut();
+    for (o, s) in d.chunks_exact_mut(4).zip(src.data().chunks_exact(4)) {
+        if s[3] == 0 {
+            continue;
+        }
+        let inv = 1.0 - s[3] as f32 / 255.0 * k;
+        for c in 0..4 {
+            o[c] = (s[c] as f32 * k + o[c] as f32 * inv + 0.5).min(255.0) as u8;
+        }
+    }
+}
+
 /// Rend un calque à la réserve (deux au plus).
 pub fn rendre_calque(pm: Pixmap) {
     CALQUES.with(|c| {

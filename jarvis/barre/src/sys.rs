@@ -770,6 +770,13 @@ static IMAGES_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool:
 /// Une image a été envoyée à la fenêtre et pas encore dessinée : on n'en empile pas d'autres.
 static IMAGE_EN_ATTENTE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static FIL_IMAGES: std::sync::OnceLock<std::thread::Thread> = std::sync::OnceLock::new();
+/// Durée d'un rafraîchissement de l'écran (µs), mesurée par le fil des images : 16 667 à 60 Hz, 6 944 à 144 Hz…
+static PERIODE_US: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16_667);
+
+/// Durée d'un rafraîchissement de l'écran, en ms (16,7 à 60 Hz, 6,9 à 144 Hz…).
+pub fn periode_ecran() -> f32 {
+    PERIODE_US.load(std::sync::atomic::Ordering::Relaxed) as f32 / 1000.0
+}
 
 /// Démarre (une seule fois) le fil des images : à chaque rafraîchissement de l'écran (DwmFlush, 60 fois
 /// par seconde sur un écran 60 Hz), il envoie `msg` à la fenêtre, tant que des images sont demandées.
@@ -780,8 +787,11 @@ pub fn images_demarrer(hwnd: windows_sys::Win32::Foundation::HWND, msg: u32) {
     let h = hwnd as isize;
     FIL_IMAGES.get_or_init(|| {
         let mut envoyee = std::time::Instant::now();
+        // fin du rafraîchissement précédent (None après une pause : l'écart ne voudrait rien dire)
+        let mut precedent: Option<std::time::Instant> = None;
         std::thread::spawn(move || loop {
             if !IMAGES_ON.load(Ordering::Acquire) {
+                precedent = None;
                 std::thread::park();
                 continue;
             }
@@ -796,6 +806,16 @@ pub fn images_demarrer(hwnd: windows_sys::Win32::Foundation::HWND, msg: u32) {
             if !ok || passe < std::time::Duration::from_millis(3) {
                 std::thread::sleep(std::time::Duration::from_micros(16_667).saturating_sub(passe));
             }
+            // durée d'un rafraîchissement (moyenne glissante) : 60, 120, 144 Hz…
+            let fin = std::time::Instant::now();
+            if let Some(p) = precedent {
+                let us = fin.duration_since(p).as_micros() as u32;
+                if (3_000..40_000).contains(&us) {
+                    let avant = PERIODE_US.load(Ordering::Relaxed);
+                    PERIODE_US.store((avant * 7 + us) / 8, Ordering::Relaxed);
+                }
+            }
+            precedent = Some(fin);
             if !IMAGE_EN_ATTENTE.swap(true, Ordering::AcqRel) {
                 envoyee = std::time::Instant::now();
                 if unsafe { windows_sys::Win32::UI::WindowsAndMessaging::PostMessageW(h as _, msg, 0, 0) } == 0 {
@@ -822,4 +842,43 @@ pub fn images(on: bool) {
 /// À appeler en recevant le message d'image : la suivante pourra être envoyée.
 pub fn image_recue() {
     IMAGE_EN_ATTENTE.store(false, std::sync::atomic::Ordering::Release);
+}
+
+/// Diagnostic de fluidité, seulement si la variable d'environnement `JARVIS_IMAGES=1` est définie :
+/// à chaque image affichée ; écrit dans givre.log, chaque seconde d'animation, le nombre d'images
+/// affichées, le plus court et le plus long écart entre deux images, et la durée d'un rafraîchissement.
+pub fn compter_image() {
+    use std::time::{Duration, Instant};
+    static ACTIF: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    if !*ACTIF.get_or_init(|| std::env::var_os("JARVIS_IMAGES").is_some_and(|v| v != "0")) {
+        return;
+    }
+    thread_local! {
+        /// (début de la seconde mesurée, images, écarts le plus court et le plus long en ms, image précédente)
+        static MESURE: std::cell::Cell<Option<(Instant, u32, f32, f32, Instant)>> = const { std::cell::Cell::new(None) };
+    }
+    let now = Instant::now();
+    MESURE.with(|m| {
+        let suite = match m.get() {
+            // plus d'une demi-seconde sans image : l'animation d'avant est finie, on repart de zéro
+            Some((debut, n, court, long, avant)) if now.duration_since(avant) < Duration::from_millis(500) => {
+                let e = now.duration_since(avant).as_secs_f32() * 1000.0;
+                let (court, long) = (court.min(e), long.max(e));
+                let duree = now.duration_since(debut).as_secs_f32();
+                if duree >= 1.0 {
+                    log(&format!(
+                        "images : {} en {duree:.2} s ({:.0} par seconde), écart de {court:.1} à {long:.1} ms (écran : {:.1} ms)",
+                        n + 1,
+                        (n + 1) as f32 / duree,
+                        periode_ecran()
+                    ));
+                    (now, 0, f32::MAX, 0.0, now)
+                } else {
+                    (debut, n + 1, court, long, now)
+                }
+            }
+            _ => (now, 0, f32::MAX, 0.0, now),
+        };
+        m.set(Some(suite));
+    });
 }

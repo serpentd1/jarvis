@@ -146,13 +146,24 @@ pub struct App {
     fx_cur: Option<u32>,
     /// Animation de taille ou de sortie en cours (avancée à chaque image).
     anim_on: bool,
-    /// Les effets de l'île veulent une image à chaque rafraîchissement de l'écran.
-    fx_vsync: bool,
+    /// Les effets de l'île veulent des images calées sur le rafraîchissement de l'écran : au plus une toutes
+    /// les N ms (0 = à chaque rafraîchissement). None = pas d'effet, ou une simple minuterie lente.
+    fx_vsync: Option<u32>,
     /// Un redessin est attendu à la prochaine image (souris, saisie…) : plusieurs demandes = un seul dessin.
     redraw: bool,
     /// Images en cours (pour repartir d'un temps propre quand elles reprennent).
     images_on: bool,
     last_frame: std::time::Instant,
+    /// Dernier dessin de l'île (pour espacer régulièrement les animations continues).
+    last_render: std::time::Instant,
+    /// Temps moyen d'une image de l'île (dessin + affichage), en ms.
+    cout_image: f32,
+    /// Rafraîchissements de l'écran qu'il faut au moins entre deux images (selon `cout_image`).
+    pas_tenable: f32,
+    /// En train de traiter une image du fil des images (les dessins demandés ailleurs attendent la suivante).
+    dans_image: bool,
+    /// Dernier pas de la carte de la mémoire (placement par forces, 60 pas par seconde).
+    mem_pas: std::time::Instant,
     clocks: island::Clocks,
     chat: island::Chat,
     jarvis: island::Jarvis,
@@ -1478,6 +1489,14 @@ impl App {
     }
 
     fn ile_render(&mut self) {
+        // des images tournent déjà (animation) : ce dessin est fait à la prochaine, calée sur l'écran, au lieu
+        // d'une image en plus au milieu (deux images dans le même rafraîchissement : la première ne sert à rien)
+        if self.images_on && !self.dans_image {
+            self.redraw = true;
+            return;
+        }
+        let debut = std::time::Instant::now();
+        self.last_render = debut;
         if self.ile.as_ref().is_none_or(|s| s.hidden || (s.gone && s.slide >= 1.0)) {
             if self.languette_ok() {
                 self.languette_render();
@@ -1502,6 +1521,9 @@ impl App {
         }
         if let (Some((pm, x, y, hits)), Some(st)) = (img, &mut self.ile) {
             unsafe { gfx::present(st.hwnd, &pm, x, y) };
+            sys::compter_image();
+            let ms = debut.elapsed().as_secs_f32() * 1000.0;
+            self.cout_image = if self.cout_image <= 0.0 { ms } else { self.cout_image * 0.8 + ms * 0.2 };
             st.hits = hits;
             st.win = (x, y);
             if !st.gone {
@@ -1516,9 +1538,11 @@ impl App {
     fn update_fx(&mut self, fx: Option<u32>) {
         let visible = self.ile.as_ref().is_some_and(|s| !s.hidden && !(s.gone && s.slide >= 1.0));
         let want = if visible { fx } else if self.clocks.busy() || self.ring.is_some() { Some(500) } else { None };
-        // 20 ms ou moins : une image à chaque rafraîchissement de l'écran (fil des images), pas de minuterie
-        self.fx_vsync = want.is_some_and(|ms| ms <= 20);
-        let want = if self.fx_vsync { None } else { want };
+        // 100 ms ou moins : images calées sur le rafraîchissement de l'écran (fil des images), espacées d'au
+        // moins `ms`. Une minuterie Windows (avant : 33, 40 ou 80 ms) tombe entre deux rafraîchissements :
+        // les images arrivent irrégulièrement (33 puis 50 ms…) et l'animation saccade.
+        self.fx_vsync = want.filter(|ms| *ms <= 100);
+        let want = if self.fx_vsync.is_some() { None } else { want };
         self.images_maj();
         if want != self.fx_cur {
             self.fx_cur = want;
@@ -1562,14 +1586,28 @@ impl App {
         }
     }
 
-    /// Animations (et fin des minuteurs, durée des notifications).
-    fn ile_fx(&mut self) {
+    /// Animations (et fin des minuteurs, durée des notifications). `depuis_image` : appelé par le fil des
+    /// images (on dessine tout de suite) ; sinon par la minuterie lente : si des images tournent déjà, le
+    /// dessin attend la prochaine (pas de dessin en plus, hors cadence, au milieu d'une animation).
+    fn ile_fx(&mut self, depuis_image: bool) {
         for name in self.clocks.finished() {
             self.ile_ring(format!("Minuteur : {name}"));
         }
         if self.mem_active() && self.mem.moving {
-            let v = self.jd.get("memoire").cloned();
-            self.mem.step(v.as_ref());
+            // la carte de la mémoire se place à 60 pas par seconde, quel que soit l'écran (avec un pas par image,
+            // elle bougeait 2,4 fois plus vite sur un écran 144 Hz)
+            let pas = std::time::Duration::from_micros(16_667);
+            let n = (self.mem_pas.elapsed().as_micros() / pas.as_micros()) as u32;
+            if n > 0 {
+                let v = self.jd.get("memoire").cloned();
+                for _ in 0..n.min(3) {
+                    if !self.mem.step(v.as_ref()) {
+                        break;
+                    }
+                }
+                // en retard (pause, appli occupée) : on repart de maintenant au lieu de rattraper d'un coup
+                self.mem_pas = if n > 3 { std::time::Instant::now() } else { self.mem_pas + pas * n };
+            }
         }
         if let Some(msg) = self.clocks.pomo_check(self.cfg.ile.pomo_break) {
             self.ile_ring(format!("Focus : {msg}"));
@@ -1595,10 +1633,12 @@ impl App {
         if self.ring.as_ref().is_some_and(|r| r.since.elapsed().as_secs_f32() > self.cfg.ile.ring_minutes * 60.0) {
             self.ile_stop_ring(false);
         }
-        if self.ile.is_some() {
-            self.ile_render();
-        } else {
+        if self.ile.is_none() {
             self.update_fx(None);
+        } else if self.images_on && !depuis_image {
+            self.ile_redessin();
+        } else {
+            self.ile_render();
         }
     }
 
@@ -1676,50 +1716,89 @@ impl App {
 
     /// Démarre ou arrête le fil des images selon ce qui bouge.
     fn images_maj(&mut self) {
-        let on = self.anim_on || self.fx_vsync || self.redraw;
+        let on = self.anim_on || self.fx_vsync.is_some() || self.redraw;
         if on && !self.images_on {
-            self.last_frame = std::time::Instant::now();
+            // l'image d'avant date de la dernière animation : on repart d'un temps propre (1/60 s)
+            let now = std::time::Instant::now();
+            self.last_frame = now.checked_sub(std::time::Duration::from_micros(16_667)).unwrap_or(now);
         }
         self.images_on = on;
         sys::images(on);
     }
 
-    /// Une image : avance les animations selon le temps écoulé (60 pas par seconde, quel que soit le
-    /// nombre d'images vraiment affichées), puis dessine une seule fois.
+    /// Une image (à chaque rafraîchissement de l'écran tant que quelque chose bouge) : avance les animations
+    /// du temps vraiment écoulé, puis dessine une seule fois. Les animations continues (météo, décor…) sont
+    /// espacées régulièrement d'au moins `fx_vsync` ms ; un clic, la souris ou l'île qui s'ouvre sont dessinés
+    /// au rafraîchissement suivant (ou tous les 2 ou 3 si l'image est trop longue à dessiner pour l'écran).
     fn ile_frame(&mut self) {
+        self.dans_image = true;
+        self.ile_frame_dedans();
+        self.dans_image = false;
+    }
+
+    fn ile_frame_dedans(&mut self) {
         sys::image_recue();
         let now = std::time::Instant::now();
         let dt = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
-        let pas = ((dt * 60.0).round() as u32).clamp(1, 4);
-        if self.anim_on && !self.ile_anim_avance(pas) {
-            self.anim_on = false;
+        let mut dessiner = std::mem::take(&mut self.redraw);
+        if self.anim_on {
+            dessiner = true;
+            if !self.ile_anim_avance(dt) {
+                self.anim_on = false;
+            }
         }
-        self.redraw = false;
-        if self.fx_vsync {
-            self.ile_fx();
-        } else {
-            self.ile_render();
+        // une image tous les N rafraîchissements de l'écran, N entier et fixe : les images restent régulières
+        // (sur un écran 144 Hz, « 60 par seconde » donnait 2 puis 3 rafraîchissements, 14 puis 21 ms : ça
+        // saccade). N vient de la cadence voulue (`fx_vsync`) et du temps qu'il faut pour dessiner une image
+        // (on ne demande pas plus que ce que la barre peut tenir, sinon une image sur deux arrive en retard).
+        let periode = sys::periode_ecran().max(2.0);
+        // avec une marge, pour ne pas hésiter entre deux valeurs quand le dessin prend juste 2 rafraîchissements
+        // (2, 3, 2, 3… saccaderait autant qu'avant) : on monte dès qu'il en faut plus, on ne redescend que
+        // quand le dessin est nettement plus rapide
+        let besoin = (self.cout_image + 1.0) / periode;
+        if besoin > self.pas_tenable || besoin < self.pas_tenable - 1.25 {
+            self.pas_tenable = besoin.ceil().max(1.0);
+        }
+        let tenable = self.pas_tenable;
+        let ecart = now.duration_since(self.last_render).as_secs_f32() * 1000.0;
+        let a_temps = |ms: u32| {
+            let n = (ms as f32 / periode).round().max(tenable).max(1.0);
+            ecart >= (n - 0.5) * periode
+        };
+        match self.fx_vsync {
+            Some(ms) => {
+                if a_temps(if dessiner { 0 } else { ms }) {
+                    self.ile_fx(true);
+                } else if dessiner {
+                    // un geste à dessiner, mais trop tôt : à l'image suivante
+                    self.redraw = true;
+                }
+            }
+            None if dessiner => {
+                if a_temps(0) {
+                    self.ile_render();
+                } else {
+                    self.redraw = true;
+                }
+            }
+            None => {}
         }
         self.images_maj();
     }
 
-    /// Avance la taille de l'île et sa sortie vers le haut de `pas` pas. `true` tant que ça bouge.
-    fn ile_anim_avance(&mut self, pas: u32) -> bool {
+    /// Avance la taille de l'île et sa sortie vers le haut de `dt` secondes. `true` tant que ça bouge.
+    fn ile_anim_avance(&mut self, dt: f32) -> bool {
         let tgt = self.ile_with(island_draw::target);
         let languette = self.cfg.ile.languette;
         match (tgt, &mut self.ile) {
             (Some((mode, tw, th)), Some(st)) => {
                 self.ile_last_mode = mode;
-                let mut more = false;
-                for _ in 0..pas {
-                    let a = st.step(tw, th, &self.cfg.ile);
-                    let b = st.step_slide(&self.cfg.ile);
-                    more = a || b;
-                    if !more {
-                        break;
-                    }
-                }
+                // une image très en retard (appli occupée) : l'animation ralentit au lieu de sauter
+                let dt = dt.clamp(0.0, 0.05);
+                let a = st.step(tw, th, &self.cfg.ile, dt);
+                let b = st.step_slide(&self.cfg.ile, dt);
+                let more = a || b;
                 if st.gone && st.slide >= 1.0 {
                     // partie : on rend la mémoire des grandes images ; il ne reste que la languette (ou rien)
                     gfx::liberer();
@@ -1911,6 +1990,7 @@ impl App {
             if st.view != v {
                 st.scroll = 0;
                 st.page_t = Some((std::time::Instant::now(), false));
+                st.fondu = Some((std::time::Instant::now(), st.view));
             }
             st.view = v;
             st.sel = sel;
@@ -3530,9 +3610,7 @@ impl App {
                     self.jarvis.said = None;
                 }
                 if !e.is_empty() {
-                    if e != "repos" {
-                        self.ile_wake();
-                    }
+                    let reveil = e != "repos";
                     let parle = island::parle(&e);
                     if parle && !avant_parle {
                         self.jarvis.dit.clear(); // il commence une réponse
@@ -3544,6 +3622,11 @@ impl App {
                     }
                     self.jarvis.state = e;
                     self.jarvis.at = Some(now);
+                    // après avoir noté son état : Jarvis actif fait revenir l'île cachée derrière une fenêtre
+                    // agrandie (avant, elle restait cachée jusqu'à 10 s, le temps de la vérification suivante)
+                    if reveil {
+                        self.ile_wake();
+                    }
                 }
                 if !texte.is_empty() {
                     if island::parle(&self.jarvis.state) && avant_parle && self.jarvis.said.is_some() && self.jarvis.text != texte {
@@ -4331,7 +4414,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
                     with_app(|a| a.ile_ring_tick());
                 }
                 T_ILE_FX => {
-                    with_app(|a| a.ile_fx());
+                    with_app(|a| a.ile_fx(false));
                 }
                 T_ILE_OPEN => {
                     KillTimer(hwnd, T_ILE_OPEN);
@@ -4865,10 +4948,15 @@ unsafe fn run(ile: Option<bool>) {
         ile_last_mode: island::Mode::Pill,
         fx_cur: None,
         anim_on: false,
-        fx_vsync: false,
+        fx_vsync: None,
         redraw: false,
         images_on: false,
         last_frame: std::time::Instant::now(),
+        last_render: std::time::Instant::now(),
+        cout_image: 0.0,
+        pas_tenable: 1.0,
+        dans_image: false,
+        mem_pas: std::time::Instant::now(),
         clocks: island::Clocks::default(),
         chat: island::Chat::default(),
         jarvis: island::Jarvis::default(),

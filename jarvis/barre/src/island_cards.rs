@@ -315,10 +315,33 @@ pub fn cards_view(c: &mut Ctx, r: &R, w: f32, h: f32) {
     header(c, r, w);
     let oy = c.oy;
     c.oy += TOP * c.s;
-    let view = r.st.view;
-    match view {
-        View::Main => home(c, r, w),
-        _ => page(c, r, view, w),
+    fn contenu(c: &mut Ctx, r: &R, w: f32) {
+        match r.st.view {
+            View::Main => home(c, r, w),
+            v => page(c, r, v, w),
+        }
+    }
+    // nouvelle page (clic sur un onglet) : elle apparaît en fondu en remontant de quelques points,
+    // au lieu de remplacer l'ancienne d'un coup
+    match fondu(r).and_then(|(e, _)| Some((e, gfx::calque(c.pm.width(), c.pm.height())?))) {
+        Some((e, mut layer)) => {
+            let dy = (1.0 - e) * 8.0 * c.s;
+            let hits = {
+                let mut sub = Ctx::new(&mut layer, c.f, c.t, c.s, c.ox, c.oy + dy);
+                sub.tf = c.tf;
+                sub.bold = c.bold;
+                contenu(&mut sub, r, w);
+                sub.hits
+            };
+            // les zones cliquables à leur place finale (un clic pendant le fondu tombe juste)
+            c.hits.extend(hits.into_iter().map(|mut z| {
+                z.y -= dy;
+                z
+            }));
+            gfx::fondre(c.pm, &layer, e);
+            gfx::rendre_calque(layer);
+        }
+        None => contenu(c, r, w),
     }
     c.oy = oy;
     tab_bar(c, r, w, h);
@@ -664,16 +687,30 @@ pub(crate) fn tab_bar(c: &mut Ctx, r: &R, w: f32, h: f32) {
     // beaucoup d'onglets : on resserre les icônes pour que tout tienne
     let avail = w - PAD - 46.0 - 100.0 - 120.0;
     let step = (avail / (list.len().max(2) - 1) as f32).clamp(24.0, 34.0);
+    // changement d'onglet : l'onglet ouvert s'élargit pendant que l'ancien se resserre (au lieu de sauter)
+    let (e, avant) = match fondu(r) {
+        Some((e, v)) if Tab::of(v) != cur => (e, Some(Tab::of(v))),
+        _ => (1.0, None),
+    };
     for tab in list {
-        if tab == cur {
+        // ouverture de l'onglet : 1 = ouvert (icône + nom), 0 = simple icône
+        let ouvert = if tab == cur { e } else if Some(tab) == avant { 1.0 - e } else { 0.0 };
+        if ouvert > 0.0 {
             let lab = tab.label();
             let lw = c.measure(Wt::Semibold, 11.0, lab) + lab.chars().count() as f32 * 1.4;
-            let pw = 30.0 + lw + 16.0;
-            c.rr(x, y + 5.0, pw, bh - 10.0, 15.0, t.fg.a(0.13));
-            icon(c, tab, x + 17.0, cy, t.fg);
-            c.text_t(Wt::Semibold, 11.0, x + 32.0, cy + 4.0, t.fg, lab, 1.4);
-            c.hit(x, y, pw, bh, Action::IleN(N_TAB, tab as u16));
-            x += pw + 4.0;
+            let plein = 30.0 + lw + 16.0 + 4.0;
+            let tw = step + (plein - step) * ouvert;
+            let fond = if tab == cur { 0.13 } else { 0.13 * ouvert };
+            c.rr(x, y + 5.0, (tw - 4.0).max(bh - 10.0), bh - 10.0, 15.0, t.fg.a(fond));
+            let ix = x + step / 2.0 + (17.0 - step / 2.0) * ouvert;
+            icon(c, tab, ix, cy, if tab == cur { t.fg } else { t.fg2.mix(t.fg, ouvert) });
+            // le nom n'apparaît qu'à la fin, quand l'onglet est assez large pour lui
+            let nom = if tab == cur { ((e - 0.7) / 0.3).clamp(0.0, 1.0) } else { 0.0 };
+            if nom > 0.0 {
+                c.text_t(Wt::Semibold, 11.0, x + 32.0, cy + 4.0, t.fg.a(t.fg.3 * nom), lab, 1.4);
+            }
+            c.hit(x, y, tw - 4.0, bh, Action::IleN(N_TAB, tab as u16));
+            x += tw;
         } else {
             icon(c, tab, x + step / 2.0, cy, t.fg2);
             c.hit(x, y, step, bh, Action::IleN(N_TAB, tab as u16));

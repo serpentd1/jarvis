@@ -501,6 +501,18 @@ pub fn run_ile(out: &str) {
     big4.ile.g_largeur = 0.85;
     big4.ile.g_selection = 1;
     shot(&d, "reglages_reduite", &big4, &mk(true, View::Today), None, &jarvis_idle, &mut log);
+    // changement d'onglet (Accueil → Tâches) : la page en fondu et l'onglet qui glisse, à 3 moments ;
+    // puis l'onde de lumière d'un clic
+    for (i, ms) in [40u64, 100, 190].iter().enumerate() {
+        let mut s = mk(true, View::Tasks);
+        let t = Instant::now();
+        s.fondu = Some((t.checked_sub(std::time::Duration::from_millis(*ms)).unwrap_or(t), View::Main));
+        shot(&d, &format!("90_changement_onglet_{i}_{ms}ms"), &cfg, &s, None, &jarvis_idle, &mut log);
+    }
+    let mut s = mk(true, View::Main);
+    let t = Instant::now();
+    s.onde = Some((300.0, 200.0, t.checked_sub(std::time::Duration::from_millis(120)).unwrap_or(t)));
+    shot(&d, "91_onde_du_clic", &cfg, &s, None, &jarvis_idle, &mut log);
     log.push_str(&format!("{} options dans les réglages\n", crate::ile_settings::opts().len()));
     let _ = std::fs::write(out.join("log.txt"), log);
 }

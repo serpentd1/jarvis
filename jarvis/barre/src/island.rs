@@ -916,6 +916,9 @@ pub struct Island {
     pub souris: Option<(f32, f32)>,
     pub survol: Option<usize>,
     pub onde: Option<(f32, f32, Instant)>,
+    /// Changement de page de l'île (disposition « Cartes ») : début et page d'avant. La nouvelle page
+    /// apparaît en fondu et l'onglet ouvert glisse jusqu'à sa place.
+    pub fondu: Option<(Instant, View)>,
     /// Position de la fenêtre à l'écran (pour les yeux qui suivent la souris).
     pub win: (i32, i32),
     pub unseen: usize,
@@ -964,6 +967,7 @@ impl Island {
             souris: None,
             survol: None,
             onde: None,
+            fondu: None,
             win: (0, 0),
             unseen: 0,
             slide: 0.0,
@@ -992,27 +996,36 @@ impl Island {
         }
     }
 
-    /// Avance l'animation d'un pas vers la taille cible (ressort). `true` tant que ça bouge.
-    pub fn step(&mut self, tw: f32, th: f32, c: &IleCfg) -> bool {
+    /// Avance l'animation de `dt` secondes vers la taille cible (ressort). `true` tant que ça bouge.
+    /// Le ressort avance selon le temps vraiment écoulé : même vitesse et même souplesse à 30, 60 ou 144 images
+    /// par seconde (avant : un « pas » par image, donc plus rapide sur un écran 144 Hz et saccadé quand une
+    /// image arrivait en retard).
+    pub fn step(&mut self, tw: f32, th: f32, c: &IleCfg, dt: f32) -> bool {
         if self.gw <= 0.0 {
             (self.gw, self.gh) = (tw, th);
             return false;
         }
-        let k = (0.16 * c.anim_speed).clamp(0.03, 0.6);
-        let damp = if c.bounce { 0.56 } else { 0.50 };
-        self.vw = (self.vw + (tw - self.gw) * k) * damp;
-        self.vh = (self.vh + (th - self.gh) * k) * damp;
-        self.gw += self.vw;
-        self.gh += self.vh;
-        let done = (tw - self.gw).abs() < 0.4 && (th - self.gh).abs() < 0.4 && self.vw.abs() < 0.4 && self.vh.abs() < 0.4;
+        let (raideur, amorti) = ressort(c);
+        // petits pas de calcul (1/480 s au plus) : stable et précis quelle que soit la durée de l'image
+        let dt = dt.clamp(0.0, 0.1);
+        let n = (dt * 480.0).ceil().max(1.0);
+        let h = dt / n;
+        for _ in 0..n as u32 {
+            self.vw += ((tw - self.gw) * raideur - self.vw * amorti) * h;
+            self.vh += ((th - self.gh) * raideur - self.vh * amorti) * h;
+            self.gw += self.vw * h;
+            self.gh += self.vh * h;
+        }
+        // arrivé : à moins de 0,4 point de la cible et presque immobile (vitesses en points par seconde)
+        let done = (tw - self.gw).abs() < 0.4 && (th - self.gh).abs() < 0.4 && self.vw.abs() < 24.0 && self.vh.abs() < 24.0;
         if done {
             (self.gw, self.gh, self.vw, self.vh) = (tw, th, 0.0, 0.0);
         }
         !done
     }
 
-    /// Avance la sortie / le retour vers le haut. `true` tant que ça bouge.
-    pub fn step_slide(&mut self, c: &IleCfg) -> bool {
+    /// Avance la sortie / le retour vers le haut de `dt` secondes. `true` tant que ça bouge.
+    pub fn step_slide(&mut self, c: &IleCfg, dt: f32) -> bool {
         let goal = if self.gone { 1.0 } else { 0.0 };
         if !c.hide_anim {
             self.slide = goal;
@@ -1022,7 +1035,8 @@ impl Island {
         if d.abs() < 0.001 {
             return false;
         }
-        let k = (0.11 * c.anim_speed).clamp(0.03, 0.5);
+        // 0,11 par 1/60 s à vitesse normale (environ 150 ms pour partir), adouci au dessin
+        let k = (0.11 * c.anim_speed).clamp(0.03, 0.5) * 60.0 * dt.clamp(0.0, 0.1);
         self.slide = if d > 0.0 { (self.slide + k).min(1.0) } else { (self.slide - k).max(0.0) };
         (goal - self.slide).abs() > 0.001
     }
@@ -1030,6 +1044,30 @@ impl Island {
     pub fn secs(&self) -> f32 {
         self.t0.elapsed().as_secs_f32()
     }
+}
+
+/// Raideur et amortissement (par seconde) du ressort de l'île, tirés des anciens réglages « par pas de 1/60 s »
+/// (raideur 0,16 × vitesse, amortissement 0,56 avec rebond ou 0,50 sans) : à 60 images par seconde, le
+/// mouvement est exactement celui d'avant, avec le même petit rebond.
+pub fn ressort(c: &IleCfg) -> (f32, f32) {
+    let k = (0.16 * c.anim_speed).clamp(0.03, 0.6);
+    let d: f32 = if c.bounce { 0.56 } else { 0.50 };
+    // l'ancien pas (écart e, vitesse v) : e ← (1 − d·k)·e − d·v ; v ← d·k·e + d·v
+    // ses valeurs propres λ donnent celles du ressort continu : s = 60 · ln λ
+    let (trace, det) = (1.0 - d * k + d, d);
+    let disc = trace * trace - 4.0 * det;
+    let (somme, produit) = if disc < 0.0 {
+        // λ = r·e^(±iθ) : un ressort qui rebondit un peu
+        let sigma = 60.0 * det.sqrt().ln();
+        let w = 60.0 * (-disc).sqrt().atan2(trace);
+        (2.0 * sigma, sigma * sigma + w * w)
+    } else {
+        // deux λ réels et positifs (leur produit vaut d) : pas de rebond
+        let q = disc.sqrt();
+        let (s1, s2) = (60.0 * ((trace + q) / 2.0).ln(), 60.0 * ((trace - q) / 2.0).max(1e-4).ln());
+        (s1 + s2, s1 * s2)
+    };
+    (produit, -somme)
 }
 
 // ---------- Plein écran et Discord dans Chrome ----------
@@ -1159,13 +1197,13 @@ mod tests {
         let mut s = Island::new(std::ptr::null_mut());
         s.gone = true;
         let mut n = 0;
-        while s.step_slide(&c) {
+        while s.step_slide(&c, 1.0 / 60.0) {
             n += 1;
         }
         assert_eq!(s.slide, 1.0);
         assert!(n > 3 && n < 40);
         s.gone = false;
-        while s.step_slide(&c) {}
+        while s.step_slide(&c, 1.0 / 60.0) {}
         assert_eq!(s.slide, 0.0);
     }
 
@@ -1173,15 +1211,72 @@ mod tests {
     fn ouverture_sans_sursaut_excessif() {
         let c = IleCfg::default();
         let mut s = Island::new(std::ptr::null_mut());
-        assert!(!s.step(270.0, 36.0, &c));
+        assert!(!s.step(270.0, 36.0, &c, 1.0 / 60.0));
         let mut depassement = 0.0f32;
         let mut pas = 0;
-        while s.step(820.0, 520.0, &c) {
+        while s.step(820.0, 520.0, &c, 1.0 / 60.0) {
             depassement = depassement.max(s.gw - 820.0).max(s.gh - 520.0);
             pas += 1;
             assert!(pas < 100, "l'animation ne converge pas");
         }
         assert!(depassement < 5.0, "dépassement trop important : {depassement:.1} px");
+    }
+
+    /// Ouvre l'île de la pilule à la grande taille, une image toutes les `dt` secondes ;
+    /// renvoie (durée de l'animation en secondes, largeur à l'image la plus proche de 0,1 s).
+    fn ouvrir(c: &IleCfg, dt: f32) -> (f32, f32) {
+        let mut s = Island::new(std::ptr::null_mut());
+        s.step(270.0, 36.0, c, dt);
+        let a_01 = (0.1 / dt).round() as u32;
+        let (mut n, mut milieu) = (0u32, 0.0f32);
+        loop {
+            let encore = s.step(820.0, 520.0, c, dt);
+            n += 1;
+            if n == a_01 {
+                milieu = s.gw;
+            }
+            if !encore {
+                break;
+            }
+            assert!(n as f32 * dt < 3.0, "l'animation ne converge pas à {dt} s par image");
+        }
+        (n as f32 * dt, milieu)
+    }
+
+    #[test]
+    fn meme_ouverture_a_60_et_144_hz() {
+        for bounce in [true, false] {
+            let c = IleCfg { bounce, ..IleCfg::default() };
+            let (t60, m60) = ouvrir(&c, 1.0 / 60.0);
+            for hz in [30.0f32, 75.0, 120.0, 144.0, 240.0] {
+                let (t, m) = ouvrir(&c, 1.0 / hz);
+                assert!((t - t60).abs() < 0.06, "{hz} Hz : {t:.3} s au lieu de {t60:.3} s");
+                assert!((m - m60).abs() < 25.0, "{hz} Hz : {m:.0} px à 0,1 s au lieu de {m60:.0} px");
+            }
+            // une image en retard ne fait pas sauter l'île
+            let mut s = Island::new(std::ptr::null_mut());
+            s.step(270.0, 36.0, &c, 0.016);
+            s.step(820.0, 520.0, &c, 0.25);
+            assert!(s.gw < 830.0 && s.gw > 270.0);
+        }
+    }
+
+    #[test]
+    fn ressort_proche_de_l_ancien_a_60_hz() {
+        // l'ancien calcul, un pas par 1/60 s (il partait d'un coup ; le nouveau démarre en douceur,
+        // d'où quelques points d'écart au tout début, puis la même courbe)
+        let c = IleCfg::default();
+        let (k, d) = ((0.16 * c.anim_speed).clamp(0.03, 0.6), if c.bounce { 0.56 } else { 0.50 });
+        let (mut x, mut v) = (270.0f32, 0.0f32);
+        let mut s = Island::new(std::ptr::null_mut());
+        s.step(270.0, 36.0, &c, 1.0 / 60.0);
+        for i in 0..20 {
+            v = (v + (820.0 - x) * k) * d;
+            x += v;
+            s.step(820.0, 520.0, &c, 1.0 / 60.0);
+            let tol = if i < 8 { 32.0 } else { 12.0 };
+            assert!((s.gw - x).abs() < tol, "pas {i} : {:.1} au lieu de {x:.1}", s.gw);
+        }
     }
 
     #[test]

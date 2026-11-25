@@ -235,17 +235,36 @@ pub(crate) fn margins(c: &IleCfg) -> (f32, f32) {
     (m, top)
 }
 
+/// Durée de l'onde de lumière au clic (secondes).
+pub(crate) const ONDE_DUREE: f32 = 0.45;
+/// Durée du changement de page de l'île (fondu de la page, glissement de l'onglet), en secondes.
+pub(crate) const FONDU_DUREE: f32 = 0.24;
+
+/// Changement de page en cours (option « Fondu du contenu ») : (avancement adouci de 0 à 1, page d'avant).
+pub(crate) fn fondu(r: &R) -> Option<(f32, View)> {
+    if !r.c().fade {
+        return None;
+    }
+    let (t0, avant) = r.st.fondu?;
+    let k = t0.elapsed().as_secs_f32() / FONDU_DUREE;
+    // départ rapide, arrivée tout en douceur
+    (k < 1.0).then(|| (1.0 - (1.0 - k.max(0.0)).powi(3), avant))
+}
+
 /// Faut-il redessiner régulièrement (animations) ? Renvoie l'intervalle en ms.
+/// Jusqu'à 100 ms, les images suivent le rafraîchissement de l'écran (0 = à chaque rafraîchissement,
+/// 16 = au plus 60 par seconde, 33 = 30 par seconde, régulières) ; au-delà, une minuterie.
 pub fn fx_interval(r: &R) -> Option<u32> {
     let c = r.c();
     let (mode, _, _) = target(r);
     let open = matches!(mode, Mode::Main | Mode::View);
     if open && crate::island_big::anim_page(r).is_some() {
-        return Some(16);
+        return Some(0);
     }
-    // ce qui bouge vite ou peu de temps (onde du clic, confettis, sortie, Jarvis qui parle) : à chaque
-    // rafraîchissement de l'écran (16 ms = 60 images par seconde)
-    let vif = r.st.onde.is_some_and(|(_, _, t)| t.elapsed().as_secs_f32() < 0.5)
+    // ce qui répond à un geste ou ne dure qu'un instant (onde du clic, changement de page, confettis,
+    // sortie, Jarvis qui parle) : à chaque rafraîchissement de l'écran, aussi sur un écran 120 ou 144 Hz
+    let vif = r.st.onde.is_some_and(|(_, _, t)| t.elapsed().as_secs_f32() < ONDE_DUREE)
+        || (open && c.layout == 0 && fondu(r).is_some())
         || r.st.confetti.is_some_and(|t| t.elapsed().as_secs_f32() < 4.0)
         || (r.st.slide > 0.0 && r.st.slide < 1.0)
         || mode == Mode::Jarvis
@@ -253,12 +272,13 @@ pub fn fx_interval(r: &R) -> Option<u32> {
         || (c.jarvis_show && r.jarvis.online() && r.jarvis.state != "repos")
         || (open && r.st.view == View::Memory && r.mem.moving);
     if vif {
-        return Some(16);
+        return Some(0);
     }
     let anim = c.rainbow
         || c.disco
         || c.pet > 0
-        || c.eyes
+        // les yeux et la respiration ne sont dessinés que sur la pilule
+        || (c.eyes && mode == Mode::Pill)
         || c.snow
         || (c.breathe && mode == Mode::Pill)
         || r.st.confetti.is_some_and(|t| t.elapsed().as_secs_f32() < 4.0)
@@ -274,12 +294,12 @@ pub fn fx_interval(r: &R) -> Option<u32> {
         || (open && r.clocks.chrono_since.is_some())
         || (open && r.st.view == View::Memory && r.mem.moving);
     let decor = c.deco && preset(c).deco > 0;
-    if anim {
-        // animations qui tournent en continu : 60 images par seconde dans l'île ouverte, 30 dans la
-        // grande appli et dans la pilule (avant : 12 dans la grande appli, d'où l'effet saccadé)
-        Some(if open && !crate::island_big::is_big(r) { 16 } else { 33 })
-    } else if decor {
-        Some(if open { 33 } else { 50 })
+    if anim || decor {
+        // animations qui tournent en continu (météo, décor du thème, arc-en-ciel…) : 60 images par seconde,
+        // régulières, dans l'île ouverte et la grande appli (avant : 12 à 30 images par seconde avec une
+        // minuterie, d'où l'effet saccadé). Pilule fermée (respiration, yeux) : 30 par seconde, régulières
+        // aussi : ces mouvements lents restent fluides et la barre ne tourne pas à plein toute la journée.
+        Some(if open { 16 } else { 33 })
     } else if r.clocks.busy() || (open && c.seconds) || r.st.toast.is_some() {
         Some(250)
     } else {
@@ -682,7 +702,7 @@ pub fn render(r: &R) -> Option<(Pixmap, i32, i32, Vec<Hit>)> {
             }
         }
         if let Some((ox, oy, t0)) = r.st.onde {
-            let k = t0.elapsed().as_secs_f32() / 0.45;
+            let k = t0.elapsed().as_secs_f32() / ONDE_DUREE;
             if k < 1.0 {
                 onde(&mut pm, ox, oy, k, col, s);
             }
@@ -919,14 +939,18 @@ fn lueur(pm: &mut Pixmap, h: &Hit, col: Rgba, s: f32) {
     pm.stroke_path(&p, &pt, &Stroke { width: 1.2 * s, ..Default::default() }, Transform::identity(), None);
 }
 
-/// Onde de lumière qui s'élargit et s'efface (k de 0 à 1).
+/// Onde de lumière qui s'élargit et s'efface (k de 0 à 1) : elle part vite puis ralentit (comme une goutte
+/// dans l'eau) et s'efface en douceur, au lieu de grandir à vitesse constante.
 fn onde(pm: &mut Pixmap, x: f32, y: f32, k: f32, col: Rgba, s: f32) {
-    let Some(p) = tiny_skia::PathBuilder::from_circle(x, y, (6.0 + 30.0 * k) * s) else { return };
+    let k = k.clamp(0.0, 1.0);
+    let e = 1.0 - (1.0 - k).powi(3);
+    let reste = (1.0 - k) * (1.0 - k);
+    let Some(p) = tiny_skia::PathBuilder::from_circle(x, y, (6.0 + 30.0 * e) * s) else { return };
     let mut pt = Paint::default();
     pt.anti_alias = true;
-    pt.set_color(col.a(0.16 * (1.0 - k)).color());
+    pt.set_color(col.a(0.16 * reste).color());
     pm.fill_path(&p, &pt, FillRule::Winding, Transform::identity(), None);
-    pt.set_color(col.a(0.55 * (1.0 - k)).color());
+    pt.set_color(col.a(0.55 * reste).color());
     pm.stroke_path(&p, &pt, &Stroke { width: 2.0 * s, ..Default::default() }, Transform::identity(), None);
 }
 
