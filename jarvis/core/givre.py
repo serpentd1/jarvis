@@ -10,6 +10,7 @@ from pathlib import Path
 
 import requests
 
+from . import jeton
 from .config import RACINE
 
 log = logging.getLogger("givre")
@@ -40,7 +41,7 @@ class Givre:
         if time.time() < self._absent_jusqua:
             return None
         try:
-            self._cache = requests.get(f"{self.url}/etat", timeout=(CONNEXION, 2)).json()
+            self._cache = requests.get(f"{self.url}/etat", timeout=(CONNEXION, 2), headers=jeton.entetes()).json()
         except Exception:  # noqa: BLE001
             self._cache = None
             self._absent_jusqua = time.time() + PAUSE_ABSENT
@@ -137,7 +138,7 @@ class Givre:
         if time.time() < self._absent_jusqua:
             return None
         try:
-            r = requests.request(methode, f"{self.url}{chemin}", json=donnees, timeout=(CONNEXION, delai))
+            r = requests.request(methode, f"{self.url}{chemin}", json=donnees, timeout=(CONNEXION, delai), headers=jeton.entetes())
             if r.status_code == 404:
                 log.warning("Givre ne connaît pas encore %s %s (version trop ancienne ?)", methode, chemin)
                 return None

@@ -14,7 +14,8 @@
 //!   POST /ia/discuter {"messages":[…],"temperature":0.4,"max_mots":300,"json":false,"outils":[]} → {"ok":true,"texte":"…","appels":[[nom,args]],"fournisseur":"LM Studio · modèle"} ou {"ok":false,"erreur":"…"}
 //!        (les messages peuvent avoir "images":[base64])
 //!   GET  /ia/etat → les services (sans les clés) ; POST /ia/cle {"cle":"…","adresse":""} → {"ok":true|false,"message":"…"}
-//! Les requêtes venant d'une page web (en-tête Origin) sont refusées.
+//! Les requêtes venant d'une page web (en-tête Origin) sont refusées, et chaque requête doit porter l'en-tête X-Jarvis-Jeton
+//! (fichier jeton-api du dossier Jarvis, voir registre/src/jeton.rs) : sans lui, 401.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{TcpListener, TcpStream};
@@ -59,6 +60,10 @@ pub enum ApiReq {
 
 /// Lance le serveur. `port` = 0 : arrêté ; changer la valeur le redémarre sur le nouveau port.
 pub fn spawn(out: Out, port: Arc<AtomicU32>) {
+    // le jeton existe dès le démarrage (sa valeur n'est jamais journalisée)
+    if let Err(e) = crate::jeton::lire_ou_creer() {
+        crate::sys::log(&format!("API locale : jeton impossible à créer ({e})"));
+    }
     let _ = std::thread::Builder::new().name("api".into()).spawn(move || {
         let mut cur = 0u32;
         let mut l: Option<TcpListener> = None;
@@ -96,6 +101,7 @@ fn reply(mut s: TcpStream, code: u16, body: &str) {
     let reason = match code {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         _ => "Error",
@@ -189,6 +195,7 @@ fn handle(s: TcpStream, out: &Out) {
     let mut parts = line.split_whitespace();
     let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
     let (mut len, mut origin, mut host_ok) = (0usize, false, true);
+    let mut jeton_recu: Option<String> = None;
     loop {
         let mut h = String::new();
         if r.read_line(&mut h).is_err() || h.trim().is_empty() {
@@ -198,6 +205,7 @@ fn handle(s: TcpStream, out: &Out) {
         match k.trim().to_lowercase().as_str() {
             "content-length" => len = v.trim().parse().unwrap_or(0),
             "origin" => origin = true,
+            "x-jarvis-jeton" => jeton_recu = Some(v.trim().to_string()),
             "host" => {
                 let host = v.trim().rsplit_once(':').map(|x| x.0).unwrap_or(v.trim()).to_lowercase();
                 host_ok = matches!(host.as_str(), "127.0.0.1" | "localhost" | "[::1]");
@@ -208,6 +216,10 @@ fn handle(s: TcpStream, out: &Out) {
     // une page web ne doit pas pouvoir piloter l'application (protection contre les sites malveillants)
     if origin || !host_ok {
         return reply(s, 403, &err("requêtes venant d'un navigateur refusées"));
+    }
+    // le jeton des API locales (fichier jeton-api) : une autre appli du PC ne peut pas piloter Jarvis sans le lire ; aucune route publique
+    if !crate::jeton::verifier(jeton_recu.as_deref()) {
+        return reply(s, 401, &err("jeton manquant ou invalide"));
     }
     // Avant, le corps était coupé à 64 Ko sans rien dire : une capture d'écran arrivait tronquée (« JSON invalide »).
     if len > taille_max(&path) {

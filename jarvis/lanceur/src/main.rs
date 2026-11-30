@@ -52,12 +52,17 @@ fn alerte(texte: &str) {
 fn ouvrir_grande_ile() {
     use std::io::Write;
     let corps = r#"{"quoi":"grande","section":"accueil"}"#;
+    // jeton des API locales (fichier cree par la barre : %APPDATA%\Jarvis\jeton-api) ; sa valeur n'est jamais journalisee
+    let jeton = std::env::var_os("APPDATA")
+        .and_then(|a| std::fs::read_to_string(std::path::Path::new(&a).join("Jarvis").join("jeton-api")).ok())
+        .map(|j| format!("X-Jarvis-Jeton: {}\r\n", j.trim()))
+        .unwrap_or_default();
     let adresse = std::net::SocketAddr::from(([127, 0, 0, 1], 47802));
     if let Ok(mut flux) = std::net::TcpStream::connect_timeout(&adresse, Duration::from_secs(2)) {
         let _ = flux.set_read_timeout(Some(Duration::from_secs(2)));
         let _ = write!(
             flux,
-            "POST /ouvrir HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corps}",
+            "POST /ouvrir HTTP/1.1\r\nHost: 127.0.0.1\r\n{jeton}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corps}",
             corps.len()
         );
         let _ = std::io::Read::read(&mut flux, &mut [0u8; 256]);

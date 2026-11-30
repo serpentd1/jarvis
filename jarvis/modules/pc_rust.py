@@ -11,6 +11,7 @@ import time
 
 import requests
 
+from core import jeton
 from . import Outil, Regle, Resultat
 
 log = logging.getLogger("pc_rust")
@@ -23,7 +24,7 @@ def installer(ctx, reg):
 
     def confirmer(id_, oui=True):
         try:
-            r = requests.post(f"{url}/outil/confirmer", json={"id": id_, "oui": oui}, timeout=330).json()
+            r = requests.post(f"{url}/outil/confirmer", json={"id": id_, "oui": oui}, timeout=330, headers=jeton.entetes()).json()
         except Exception:  # noqa: BLE001
             return Resultat("La barre de Jarvis ne répond pas.", ok=False)
         return _resultat(r)
@@ -37,7 +38,7 @@ def installer(ctx, reg):
 
     def appeler(nom, args):
         try:
-            r = requests.post(f"{url}/outil", json={"nom": nom, "args": args}, timeout=330).json()
+            r = requests.post(f"{url}/outil", json={"nom": nom, "args": args}, timeout=330, headers=jeton.entetes()).json()
         except Exception:  # noqa: BLE001
             return Resultat("La barre de Jarvis ne répond pas : je ne peux pas toucher aux fichiers.", ok=False)
         return _resultat(r)
@@ -47,7 +48,7 @@ def installer(ctx, reg):
         fin = time.time() + 120
         while time.time() < fin:
             try:
-                donnees = requests.get(f"{url}/outils", timeout=3).json()
+                donnees = requests.get(f"{url}/outils", timeout=3, headers=jeton.entetes()).json()
                 outils = donnees.get("outils") or []
                 break
             except Exception:  # noqa: BLE001

@@ -5,7 +5,7 @@
 //!   en plus (JarvisVoix) : GET /micros, POST /micro-appareil, POST /injecter ;
 //!   internes (jeton X-Jarvis-Jeton, pour le Python de secours) : GET|POST /interne/extension, GET /interne/selection.
 //!
-//! Memes filtres Host/Origin que le Python : une page web ne peut pas piloter Jarvis. Corps limite a 256 Ko.
+//! Memes filtres Host/Origin que le Python : une page web ne peut pas piloter Jarvis. Et le jeton X-Jarvis-Jeton (registre/src/jeton.rs) est exige : 401 sinon. Corps limite a 256 Ko.
 //! Serveur maison (un fil par connexion, « Connection: close ») : il faut le TcpStream pour le WebSocket.
 
 use crate::cerveau::Annulable;
@@ -29,6 +29,7 @@ fn texte_statut(code: u16) -> &'static str {
     match code {
         200 => "OK",
         400 => "Bad Request",
+        401 => "Unauthorized",
         403 => "Forbidden",
         404 => "Not Found",
         413 => "Payload Too Large",
@@ -117,6 +118,8 @@ fn refus(r: &Requete) -> Option<&'static str> {
 }
 
 pub fn demarrer(ctx: Arc<Contexte>, port: u16) -> Result<(), String> {
+    // le jeton des API locales existe des le demarrage (sa valeur n'est jamais journalisee)
+    jarvis_registre::jeton::lire_ou_creer().map_err(|e| format!("jeton des API locales : {e}"))?;
     let ecoute = TcpListener::bind(("127.0.0.1", port)).map_err(|e| format!("port {port} indisponible : {e}"))?;
     info!("API locale : http://127.0.0.1:{port}");
     std::thread::spawn(move || {
@@ -137,6 +140,12 @@ fn connexion(ctx: Arc<Contexte>, mut s: TcpStream) {
     };
     if let Some(motif) = refus(&r) {
         return repondre(&mut s, 403, &json!({"ok": false, "erreur": motif}));
+    }
+    // le jeton (en-tete X-Jarvis-Jeton) est exige partout, sauf : /extension (un navigateur ne peut pas mettre d'en-tete ; reserve
+    // a l'Origin chrome-extension://) et /interne/* (qui a son propre jeton, plus bas)
+    let publique = (r.methode == "GET" && r.chemin == "/extension") || r.chemin.starts_with("/interne/");
+    if !publique && !jarvis_registre::jeton::verifier(r.entete("x-jarvis-jeton")) {
+        return repondre(&mut s, 401, &json!({"ok": false, "erreur": "jeton manquant ou invalide"}));
     }
     if r.methode == "GET" && r.chemin == "/extension" {
         // le WebSocket de l'extension Chrome : reserve a l'extension

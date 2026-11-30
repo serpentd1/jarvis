@@ -11,6 +11,14 @@ use crate::data::{Msg, Out};
 
 pub const BASE: &str = "http://127.0.0.1:47801";
 
+/// Ajoute le jeton des API locales (fichier jeton-api du dossier Jarvis) à une requête vers Jarvis ; sa valeur n'est jamais journalisée.
+pub fn avec_jeton(req: ureq::Request) -> ureq::Request {
+    match crate::jeton::lire() {
+        Some(j) => req.set(crate::jeton::ENTETE, &j),
+        None => req,
+    }
+}
+
 fn agent(secs: u64) -> ureq::Agent {
     ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(2)).timeout(Duration::from_secs(secs)).build()
 }
@@ -20,7 +28,7 @@ pub fn status() -> Option<(String, bool)> {
     if crate::ia::coupee() {
         return None;
     }
-    let v: Value = agent(3).get(&format!("{BASE}/etat")).call().ok()?.into_json().ok()?;
+    let v: Value = avec_jeton(agent(3).get(&format!("{BASE}/etat"))).call().ok()?.into_json().ok()?;
     if v["ok"].as_bool() == Some(false) {
         return None;
     }
@@ -36,8 +44,7 @@ pub fn post(path: &str, body: Value, secs: u64) -> Result<Value, String> {
 }
 
 fn post_brut(path: &str, body: Value, secs: u64) -> Result<Value, String> {
-    agent(secs)
-        .post(&format!("{BASE}{path}"))
+    avec_jeton(agent(secs).post(&format!("{BASE}{path}")))
         .send_json(body)
         .map_err(|e| match e {
             ureq::Error::Transport(_) => "Jarvis ne répond pas.".to_string(),

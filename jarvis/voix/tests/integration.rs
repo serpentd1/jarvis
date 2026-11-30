@@ -21,7 +21,20 @@ const SECOURS: u16 = 47813;
 const SEUL: u16 = 47814;
 const JETON: &str = "jeton-de-test";
 
+/// Le fichier du jeton des API locales (celui que lisent JarvisVoix et le Python : APPDATA est redirige vers tmp).
+static JETON_API: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// Comme `http_brut`, avec le jeton des API locales (sauf si `en_tetes` en porte deja un : jeton interne, faux jeton).
 fn http(port: u16, methode: &str, chemin: &str, corps: &str, en_tetes: &str) -> Option<(u16, String)> {
+    let jeton = JETON_API.get().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default();
+    let mut en_tetes = en_tetes.to_string();
+    if !en_tetes.to_lowercase().contains("x-jarvis-jeton") {
+        en_tetes.push_str(&format!("X-Jarvis-Jeton: {}\r\n", jeton.trim()));
+    }
+    http_brut(port, methode, chemin, corps, &en_tetes)
+}
+
+fn http_brut(port: u16, methode: &str, chemin: &str, corps: &str, en_tetes: &str) -> Option<(u16, String)> {
     let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(120))).ok()?;
     write!(s, "{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\n{en_tetes}Content-Length: {}\r\nConnection: close\r\n\r\n{corps}", corps.len()).ok()?;
@@ -89,6 +102,10 @@ fn registre_rust_et_secours_python() {
     }
     let tmp = std::env::temp_dir().join(format!("jarvis-voix-test-{}", std::process::id()));
     std::fs::create_dir_all(tmp.join("appdata")).unwrap();
+    std::fs::create_dir_all(tmp.join("appdata").join("Jarvis")).unwrap();
+    let fichier_jeton = tmp.join("appdata").join("Jarvis").join("jeton-api");
+    std::fs::write(&fichier_jeton, "jeton-api-de-test").unwrap();
+    let _ = JETON_API.set(fichier_jeton);
     let config = tmp.join("config.toml");
     std::fs::write(
         &config,
@@ -219,6 +236,11 @@ fn registre_rust_et_secours_python() {
     let _ = s.read_to_string(&mut t);
     assert!(t.contains("403"), "{t}");
     assert_eq!(http(API, "GET", "/etat", "", "Origin: https://evil.example\r\n").unwrap().0, 403);
+    // le jeton des API locales : sans lui ou avec un faux, 401 ; /extension et /interne ont leurs propres gardes
+    assert_eq!(http_brut(API, "GET", "/etat", "", "").unwrap().0, 401, "/etat sans jeton");
+    assert_eq!(http_brut(API, "POST", "/quitter", "{}", "").unwrap().0, 401, "/quitter sans jeton");
+    assert_eq!(http_brut(API, "POST", "/dire", "{}", "X-Jarvis-Jeton: faux\r\n").unwrap().0, 401, "faux jeton");
+    assert_eq!(http_brut(API, "GET", "/etat", "", "X-Jarvis-Jeton: jeton-api-de-test\r\n").unwrap().0, 200, "bon jeton");
     assert_eq!(http(API, "GET", "/extension", "", "").unwrap().0, 403, "/extension sans Origin chrome-extension");
     assert_eq!(http(API, "GET", "/interne/selection", "", "").unwrap().0, 403, "/interne sans jeton");
 

@@ -101,13 +101,15 @@ pub fn ouvrir(
     s.set_write_timeout(Some(Duration::from_secs(10)))?;
     let _ = s.set_nodelay(true);
     let corps = corps.unwrap_or("");
+    // le jeton des API locales (registre/src/jeton.rs) : la barre et le Python de secours l'exigent
+    let jeton = jarvis_registre::jeton::lire().map(|j| format!("{}: {j}\r\n", jarvis_registre::jeton::ENTETE)).unwrap_or_default();
     let entete = if methode == "POST" || !corps.is_empty() {
         format!(
-            "{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            "{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{jeton}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
             corps.len()
         )
     } else {
-        format!("{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n")
+        format!("{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{jeton}Connection: close\r\n\r\n")
     };
     s.write_all(entete.as_bytes())?;
     s.write_all(corps.as_bytes())?;

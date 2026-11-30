@@ -20,13 +20,17 @@
 Mode « sans voix » (Python sans bibliothèque audio) : la voix est dans JarvisVoix.exe (127.0.0.1:47804). Ce serveur
 relaie alors /etat (état vocal fusionné), /ecouter, /micro, /dire, /voix et /demander vers lui (core/voixrust.py).
 
-Sécurité : une page web ne peut pas piloter Jarvis (en-tête Origin refusé, sauf l'extension).
+Sécurité : une page web ne peut pas piloter Jarvis (en-tête Origin refusé, sauf l'extension) ET chaque requête doit porter
+l'en-tête X-Jarvis-Jeton (le fichier jeton-api du dossier Jarvis de %APPDATA%, voir core/jeton.py) : sans lui, 401. Seule route publique :
+GET /extension (le WebSocket de l'extension Chrome ne peut pas envoyer d'en-tête ; il reste réservé à l'Origin chrome-extension://).
 """
 import asyncio
 import logging
 import threading
 
 from aiohttp import web
+
+from . import jeton
 
 log = logging.getLogger("serveur")
 
@@ -42,7 +46,16 @@ class Serveur:
         self.pret = threading.Event()
         self.erreur = None
 
+    exige_jeton = True           # False : serveur interne (--modules) qui a sa propre garde (jeton de JarvisVoix)
+
     def demarrer(self):
+        if self.exige_jeton:
+            try:
+                jeton.lire_ou_creer()            # le jeton existe dès le démarrage (la valeur n'est jamais journalisée)
+            except OSError as e:
+                self.erreur = e
+                log.error("Jeton des API locales impossible à créer : %s", e)
+                return False
         threading.Thread(target=self._fil, daemon=True, name="serveur").start()
         self.pret.wait(5)
         return self.erreur is None
@@ -92,6 +105,9 @@ class Serveur:
         hote = request.host.rsplit(":", 1)[0].lower()
         if hote not in ("127.0.0.1", "localhost", "[::1]"):
             return web.json_response({"ok": False, "erreur": "hôte refusé"}, status=403)
+        # le jeton : tout sauf le WebSocket de l'extension (un navigateur ne peut pas y mettre d'en-tête)
+        if request.path != "/extension" and not jeton.verifier(request.headers.get(jeton.ENTETE)):
+            return web.json_response({"ok": False, "erreur": "jeton manquant ou invalide"}, status=401)
         return await handler(request)
 
     async def _json(self, requete) -> dict:

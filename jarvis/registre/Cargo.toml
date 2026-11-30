@@ -8,4 +8,4 @@ description = "Le registre d'outils de Jarvis en Rust : l'equivalent de modules/
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 regex-lite = "0.1"
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Cryptography", "Win32_System_SystemInformation"] }

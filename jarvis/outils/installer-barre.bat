@@ -11,7 +11,9 @@ if not exist "%NEUVE%" (
   exit /b 1
 )
 rem 1. la barre se ferme proprement (elle enregistre ses reglages)
-curl -s -m 3 -X POST http://127.0.0.1:47802/quitter >nul 2>&1
+set "JETON="
+if exist "%APPDATA%\Jarvis\jeton-api" set /p JETON=<"%APPDATA%\Jarvis\jeton-api"
+curl -s -m 3 -X POST -H "X-Jarvis-Jeton: %JETON%" http://127.0.0.1:47802/quitter >nul 2>&1
 timeout /t 2 /nobreak >nul
 rem 2. sauvegarde de l'ancienne, puis copie (on force la fermeture si elle est encore la)
 if not exist "%DOSSIER%\JarvisBarre.exe.avant" copy /y "%DOSSIER%\JarvisBarre.exe" "%DOSSIER%\JarvisBarre.exe.avant" >> "%JOURNAL%" 2>&1

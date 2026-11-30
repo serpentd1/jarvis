@@ -211,7 +211,7 @@ pub fn nom_processus(pid: u32) -> Option<String> {
             return None;
         }
         let chemin = String::from_utf16_lossy(&tampon[..n as usize]);
-        chemin.rsplit(['\', '/']).next().map(|s| s.to_lowercase())
+        chemin.rsplit(['\\', '/']).next().map(|s| s.to_lowercase())
     }
 }
 

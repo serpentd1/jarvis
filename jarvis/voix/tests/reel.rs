@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 fn http(port: u16, methode: &str, chemin: &str, corps: &str) -> Option<(u16, String)> {
     let mut s = TcpStream::connect_timeout(&([127, 0, 0, 1], port).into(), Duration::from_millis(500)).ok()?;
     s.set_read_timeout(Some(Duration::from_secs(30))).ok()?;
-    write!(s, "{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{corps}", corps.len()).ok()?;
+    // le jeton des API locales (celui de %APPDATA%\Jarvis, que JarvisVoix cree au demarrage)
+    let jeton = jarvis_registre::jeton::lire().map(|j| format!("X-Jarvis-Jeton: {j}\r\n")).unwrap_or_default();
+    write!(s, "{methode} {chemin} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n{jeton}Content-Length: {}\r\nConnection: close\r\n\r\n{corps}", corps.len()).ok()?;
     let mut t = Vec::new();
     s.read_to_end(&mut t).ok()?;
     let t = String::from_utf8_lossy(&t).to_string();

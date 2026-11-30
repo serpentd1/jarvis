@@ -14,7 +14,7 @@ from pathlib import Path
 
 import requests
 
-from . import config
+from . import config, jeton
 
 log = logging.getLogger("ollama")
 SANS_FENETRE = 0x08000000
@@ -32,7 +32,7 @@ def url_barre() -> str:
 
 def barre_repond() -> bool:
     try:
-        return requests.get(f"{url_barre()}/ia/etat", timeout=2).ok
+        return requests.get(f"{url_barre()}/ia/etat", headers=jeton.entetes(), timeout=2).ok
     except Exception:  # noqa: BLE001
         return False
 
@@ -51,7 +51,7 @@ def discuter(cfg: dict, messages: list, temperature: float = 0.3, max_mots: int 
     `cfg` (la section [cerveau]) ne sert qu'au secours Ollama, si la barre ne répond pas.
     """
     try:
-        r = requests.post(f"{url_barre()}/ia/discuter", timeout=BARRE_DELAI,
+        r = requests.post(f"{url_barre()}/ia/discuter", timeout=BARRE_DELAI, headers=jeton.entetes(),
                           json={"messages": messages, "temperature": temperature, "max_mots": max_mots,
                                 "json": json_seulement, "outils": []})
     except requests.ConnectionError:

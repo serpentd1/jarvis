@@ -15,7 +15,7 @@ from pathlib import Path
 
 import requests
 
-from core import controle, ollama
+from core import controle, jeton, ollama
 from . import Resultat
 
 log = logging.getLogger("ecran")
@@ -66,7 +66,7 @@ def ocr(image) -> str:
 def mode_puissant() -> bool:
     """Mode ultra performant (clé NVIDIA) : réglé dans la grande application, lu dans la barre."""
     try:
-        return bool(requests.get(f"{ollama.url_barre()}/ia/etat", timeout=2).json().get("puissant"))
+        return bool(requests.get(f"{ollama.url_barre()}/ia/etat", headers=jeton.entetes(), timeout=2).json().get("puissant"))
     except Exception:  # noqa: BLE001
         return False
 
@@ -232,7 +232,7 @@ def installer(ctx, reg):
                          "images": [en_base64(image)]}]
             try:
                 r = requests.post(f"{ollama.url_barre()}/ia/discuter", json={"messages": messages, "outils": OUTILS_ACTION,
-                                  "max_mots": 200, "temperature": 0.1}, timeout=90).json()
+                                  "max_mots": 200, "temperature": 0.1}, timeout=90, headers=jeton.entetes()).json()
             except Exception:  # noqa: BLE001
                 return Resultat("Je n'arrive pas à joindre l'IA pour piloter l'écran.", ok=False)
             appels = r.get("appels") or []

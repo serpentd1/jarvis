@@ -9,6 +9,8 @@ import time
 
 import requests
 
+from . import jeton
+
 log = logging.getLogger("voixrust")
 CONNEXION = 0.3          # en local, une connexion est instantanée
 PAUSE_ABSENT = 2.0       # JarvisVoix absent : on ne réessaie pas avant 2 s
@@ -26,7 +28,7 @@ class VoixRust:
         if time.time() < self._absent_jusqua:
             return None
         try:
-            r = requests.request(methode, f"{self.url}{chemin}", json=donnees, timeout=(CONNEXION, delai))
+            r = requests.request(methode, f"{self.url}{chemin}", json=donnees, timeout=(CONNEXION, delai), headers=jeton.entetes())
         except requests.ConnectionError:
             self._absent_jusqua = time.time() + PAUSE_ABSENT
             return None

@@ -4,7 +4,7 @@ import threading
 
 import requests
 
-from core import config, demarrage, mise_a_jour, ollama, stt_choix as stt
+from core import config, demarrage, jeton, mise_a_jour, ollama, stt_choix as stt
 from core.catalogue import CATALOGUE
 from . import Resultat, normaliser
 
@@ -82,7 +82,7 @@ def installer(ctx, reg):
     def quelle_ia():
         """Quelle IA sert Jarvis, et lesquelles sont configurées (gratuites d'abord). Lit GET /ia/etat de la barre."""
         try:
-            etat = requests.get(f"{ollama.url_barre()}/ia/etat", timeout=3).json()
+            etat = requests.get(f"{ollama.url_barre()}/ia/etat", headers=jeton.entetes(), timeout=3).json()
         except Exception:  # noqa: BLE001
             return Resultat(AUCUNE_IA, ok=False)
         configures = [f for f in etat.get("fournisseurs") or [] if f.get("cle") or (f.get("local") and f.get("on"))]
@@ -160,7 +160,7 @@ def installer(ctx, reg):
                 return {"ok": True, "redemarrer": True}
             return {"ok": True}
         try:
-            etat = requests.get(f"{ollama.url_barre()}/ia/etat", timeout=3).json()
+            etat = requests.get(f"{ollama.url_barre()}/ia/etat", headers=jeton.entetes(), timeout=3).json()
             modeles = list(dict.fromkeys(f["modele"] for f in etat.get("fournisseurs") or [] if f.get("modele")))
         except Exception:  # noqa: BLE001
             modeles = []

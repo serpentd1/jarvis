@@ -105,8 +105,7 @@ pub fn fetch(out: &Out, name: &str) {
             out.send(Msg::JData(name, Err("L'IA est coupée.".into())));
             return;
         }
-        let r = agent(8)
-            .get(&format!("{}/api/{name}", crate::jarvis_link::BASE))
+        let r = crate::jarvis_link::avec_jeton(agent(8).get(&format!("{}/api/{name}", crate::jarvis_link::BASE)))
             .call()
             .map_err(|e| e.to_string())
             .and_then(|x| x.into_json::<Value>().map_err(|e| e.to_string()));
@@ -130,8 +129,7 @@ pub fn act(out: &Out, name: &str, body: Value) {
                 out.send(Msg::JData(name, Err("L'IA est coupée.".into())));
                 return;
             }
-            let g = agent(8)
-                .get(&format!("{}/api/{name}", crate::jarvis_link::BASE))
+            let g = crate::jarvis_link::avec_jeton(agent(8).get(&format!("{}/api/{name}", crate::jarvis_link::BASE)))
                 .call()
                 .map_err(|e| e.to_string())
                 .and_then(|x| x.into_json::<Value>().map_err(|e| e.to_string()));

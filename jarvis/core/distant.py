@@ -15,6 +15,7 @@ import time
 import requests
 from aiohttp import web
 
+from . import jeton
 from .etat import Etat
 from .pont import Pont
 from .serveur import Serveur
@@ -30,11 +31,17 @@ class Hote:
         self.url = f"http://127.0.0.1:{int(port)}"
         self.jeton = os.environ.get("JARVIS_JETON", "")
 
+    def _entetes(self, chemin: str) -> dict:
+        """/interne/* : le jeton interne (JARVIS_JETON) ; le reste de l'API de JarvisVoix : le jeton des API locales."""
+        if chemin.startswith("/interne/"):
+            return {jeton.ENTETE: self.jeton}
+        return jeton.entetes()
+
     def appel(self, methode: str, chemin: str, donnees=None, delai: float = 5):
         """JSON de la réponse, ou None si JarvisVoix ne répond pas."""
         try:
             r = requests.request(methode, f"{self.url}{chemin}", json=donnees, timeout=(CONNEXION, delai),
-                                 headers={"X-Jarvis-Jeton": self.jeton})
+                                 headers=self._entetes(chemin))
             return r.json()
         except Exception:  # noqa: BLE001
             return None
@@ -144,6 +151,7 @@ class ServeurModules(Serveur):
     """Le registre Python seul : /cerveau/*, /api/*, /interne/*. Aucune route publique (port interne)."""
 
     avec_priorite = True
+    exige_jeton = False          # port interne : sa garde (_garde) vérifie le jeton de JarvisVoix
 
     def __init__(self, port, etat, pont, obtenir_cerveau, inactif: float = 600.0):
         super().__init__(port, etat, pont, obtenir_cerveau, lambda: False)

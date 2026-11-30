@@ -21,7 +21,7 @@ from datetime import datetime
 import requests
 
 from modules import ARRET, normaliser
-from . import config, ollama
+from . import config, jeton, ollama
 
 log = logging.getLogger("cerveau")
 
@@ -180,7 +180,7 @@ class Cerveau:
         url = self._url_barre()
         if url:
             threading.Thread(target=_sans_erreur, args=(requests.post, f"{url}/cerveau/oublier"),
-                             kwargs={"json": {}, "timeout": 2}, daemon=True).start()
+                             kwargs={"json": {}, "timeout": 2, "headers": jeton.entetes()}, daemon=True).start()
 
     # ── le cerveau Rust (dans la barre) ──────────────────────
     def _url_barre(self):
@@ -203,7 +203,7 @@ class Cerveau:
         dites = []
         self._annule.clear()
         try:
-            with requests.post(f"{url}/cerveau", json=corps, stream=True, timeout=(0.5, 400)) as r:
+            with requests.post(f"{url}/cerveau", json=corps, stream=True, timeout=(0.5, 400), headers=jeton.entetes()) as r:
                 self._flux = r
                 if r.status_code != 200:
                     log.warning("le cerveau Rust a répondu %s : je prends le secours Python", r.status_code)

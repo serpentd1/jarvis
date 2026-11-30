@@ -23,6 +23,8 @@ mod island_cards;
 mod island_big;
 mod island_draw;
 mod jarvis_data;
+#[path = "../../registre/src/jeton.rs"]
+mod jeton; // le même fichier que le registre : jeton des API locales (X-Jarvis-Jeton)
 mod jarvis_link;
 mod preview;
 mod pai;

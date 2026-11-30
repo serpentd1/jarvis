@@ -147,10 +147,7 @@ pub fn run_ile(out: &str) {
     // données de Jarvis (vraies si l'assistant tourne), complétées d'exemples si elles sont vides
     let mut jd = crate::jarvis_data::JData::default();
     for n in ["tableau", "taches", "rappels", "habitudes", "copies", "routines", "memoire", "musique", "appareils", "pc", "parametres"] {
-        let r = ureq::AgentBuilder::new()
-            .timeout(std::time::Duration::from_secs(8))
-            .build()
-            .get(&format!("{}/api/{n}", crate::jarvis_link::BASE))
+        let r = crate::jarvis_link::avec_jeton(ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(8)).build().get(&format!("{}/api/{n}", crate::jarvis_link::BASE)))
             .call()
             .map_err(|e| e.to_string())
             .and_then(|x| x.into_json::<serde_json::Value>().map_err(|e| e.to_string()));
