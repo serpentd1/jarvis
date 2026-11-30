@@ -209,16 +209,18 @@ fn registre_rust_et_secours_python() {
     let heure = json(http(API, "POST", "/cerveau/outil", "{\"nom\":\"dire_heure\",\"args\":{}}", ""));
     assert!(heure["dire"].as_str().unwrap().starts_with("Il est "), "{heure}");
     assert_eq!(ping(())["outils_executes"].as_u64().unwrap(), avant_n, "dire_heure doit etre execute par Rust");
-    // un outil Python passe par le secours
+    // dire_date est porte en Rust lui aussi : le Python de secours n'est pas appele
     let date = json(http(API, "POST", "/cerveau/outil", "{\"nom\":\"dire_date\",\"args\":{}}", ""));
     assert!(date["dire"].as_str().unwrap().starts_with("Nous sommes le "), "{date}");
-    assert_eq!(ping(())["outils_executes"].as_u64().unwrap(), avant_n + 1);
+    assert_eq!(ping(())["outils_executes"].as_u64().unwrap(), avant_n, "dire_date doit etre execute par Rust");
     // outil inconnu : meme phrase que le Python
     let inconnu = json(http(API, "POST", "/cerveau/outil", "{\"nom\":\"nexiste_pas\"}", ""));
     assert_eq!((inconnu["ok"].clone(), inconnu["dire"].clone()), (false.into(), "Je ne sais pas encore faire ça.".into()));
-    // confirmation d'un outil Python (« eteindre_jarvis » pose la question ; on ne confirme pas)
+    // confirmation d'un outil Rust (« eteindre_jarvis » pose la question ; on ne confirme pas) : l'identifiant de confirmation
+    // vient du registre Rust (CONFIRMER_BASE + n, au-dessus de 1_000_000_000), pas du Python
     let q = json(http(API, "POST", "/cerveau/outil", "{\"nom\":\"eteindre_jarvis\",\"args\":{}}", ""));
-    assert!(q["confirmer"].as_u64().unwrap() < 1_000_000, "{q}");
+    assert_eq!(q["dire"], "Tu veux vraiment que je m'éteigne ?", "{q}");
+    assert!(q["confirmer"].as_u64().unwrap() > 1_000_000_000, "{q}");
 
     // /api/{nom} (Python) et /demander (barre simulee)
     let api = http(API, "GET", "/api/rappels", "", "").unwrap();
