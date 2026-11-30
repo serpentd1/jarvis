@@ -1,0 +1,9 @@
+[package]
+name = "jarvis-modules-exemple"
+version = "0.1.0"
+edition = "2024"
+description = "Module de reference du registre Rust : l'outil dire_heure (porte de modules/systeme.py) et sa regle"
+
+[dependencies]
+jarvis-registre = { path = "../registre" }
+serde_json = { version = "1", features = ["preserve_order"] }

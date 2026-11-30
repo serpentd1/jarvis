@@ -5,11 +5,15 @@
     python main.py --clavier     appuie sur Entrée pour parler (en plus de « Hey Jarvis »)
     python main.py --texte       tu écris, Jarvis agit vraiment et répond à voix haute
     python main.py --test        vérifie tout sans micro (les actions sont simulées)
+    python main.py --service --sans-voix   moteur léger : AUCUNE bibliothèque audio ni d'IA chargée ; la boucle
+                                 vocale (mot-clé, écoute, voix) est dans JarvisVoix.exe (127.0.0.1:47804).
+                                 Sans --sans-voix : l'ancien moteur vocal tout en Python (secours).
 """
 import argparse
 import ctypes
 import logging
 import os
+import queue
 import sys
 import threading
 import time
@@ -40,9 +44,14 @@ class Jarvis:
         from core.pont import Pont
         self.args = args
         self.cfg = config.charger()
-        self.etat = Etat()
+        if getattr(args, "modules", False):          # Python de secours de JarvisVoix.exe : état et pont à distance
+            from core.distant import EtatDistant, PontDistant, Hote
+            self.hote = Hote(int(args.hote_port or self.cfg["serveur"]["port"]))
+            self.etat = EtatDistant(self.hote)
+        else:
+            self.etat = Etat()
         self.givre = Givre(self.cfg["givre"]["url"])
-        self.pont = Pont()
+        self.pont = PontDistant(self.hote) if getattr(args, "modules", False) else Pont()
         self.cerveau = self.reg = None
         self.voix = self.stt = self.micro = self.mot = self.lecteur = None
         self.coupure, self.dit_avant_coupure = None, ""
@@ -56,13 +65,14 @@ class Jarvis:
                                          simulation=bool(args.test), appels=[])
 
     # ── chargement ───────────────────────────────────────────
-    def charger_cerveau(self):
+    def charger_cerveau(self, prechauffer=True):
         import modules
         from core.cerveau import Cerveau
         self.reg = modules.charger(self.ctx)
         self.cerveau = Cerveau(self.cfg["cerveau"], self.cfg["general"]["nom"], self.reg)
         self.ctx.cerveau = self.cerveau
-        self.cerveau.prechauffer()
+        if prechauffer:
+            self.cerveau.prechauffer()
         for tache in self.reg.taches:
             threading.Thread(target=self._tache, args=(tache,), daemon=True, name=tache.__name__).start()
 
@@ -173,6 +183,8 @@ class Jarvis:
 
     # ── mode normal (Jarvis.exe) ─────────────────────────────
     def service(self) -> int:
+        if self.args.sans_voix:
+            return self.service_leger()
         from core.serveur import Serveur
         serveur = Serveur(int(self.cfg["serveur"]["port"]), self.etat, self.pont, lambda: self.cerveau,
                           lambda: self.cfg["annonces"]["lire_reponses_ile"],
@@ -228,12 +240,147 @@ class Jarvis:
             return CODE_SANS_VOIX
         return CODE_REDEMARRER if self.etat.redemarrer else 0
 
+    # ── mode « modules » : Python de secours de JarvisVoix.exe ─
+    def service_modules(self) -> int:
+        """Le registre Python seul (/cerveau/*, /api/*) sur un port interne, sans route publique ni bibliothèque
+        audio ou d'IA. JarvisVoix.exe le lance à la demande ; il s'arrête après `--inactif` secondes sans requête."""
+        from core.distant import ServeurModules
+        from core.voixrust import VoixRust
+        voix = self.voixrust = VoixRust(int(self.cfg["serveur"]["port"]))
+        self._brancher_voix_rust(voix)
+        port = int(self.args.port or self.cfg["serveur"]["port_modules"])
+        serveur = ServeurModules(port, self.etat, self.pont, lambda: self.cerveau, float(self.args.inactif))
+        if not serveur.demarrer():
+            return 0
+        self.charger_cerveau(prechauffer=False)
+        if self.args.lanceur:
+            threading.Thread(target=self._surveiller_lanceur, args=(self.args.lanceur,), daemon=True).start()
+        log.info("Python de secours prêt sur 127.0.0.1:%d (%d outils).", port, len(self.reg.outils))
+        self.etat.quitter.wait()
+        return 0
+
+    # ── mode « sans voix » (Jarvis.exe + JarvisVoix.exe) ─────
+    def service_leger(self) -> int:
+        """Le serveur, les modules et les outils, le WebSocket de l'extension Chrome et /api : rien d'autre.
+        L'écoute, la voix et l'orchestration de la conversation sont dans JarvisVoix.exe (core/voixrust.py)."""
+        from core.serveur import Serveur
+        from core.voixrust import VoixRust
+        voix = self.voixrust = VoixRust(int(self.cfg["serveur"]["port_voix"]))
+        self._brancher_voix_rust(voix)
+        serveur = Serveur(int(self.cfg["serveur"]["port"]), self.etat, self.pont, lambda: self.cerveau,
+                          lambda: self.cfg["annonces"]["lire_reponses_ile"],
+                          voix_actuelle=self._voix_actuelle_rust,
+                          changer_voix=self._changer_voix_et_dire_rust, voixrust=voix)
+        if not serveur.demarrer():
+            return 0
+        g = self.cfg["general"]
+        avec_barre = bool(g["lancer_givre"] and self.givre.trouver_exe(g["givre_exe"]))
+        icone = None
+        if not avec_barre:
+            try:
+                from core.icone import Icone
+                icone = Icone(self.etat, self.givre, g, voix_actuelle=self._voix_actuelle_rust,
+                              changer_voix=lambda nom: threading.Thread(target=self._changer_voix_et_dire_rust,
+                                                                        args=(nom,), daemon=True).start())
+                icone.demarrer()
+                threading.Thread(target=self._copier_etat_vocal, daemon=True, name="etat-vocal").start()
+            except Exception:  # noqa: BLE001
+                log.exception("icône indisponible")
+        if g["lancer_givre"]:
+            threading.Thread(target=self.givre.lancer, args=(g["givre_exe"], g["givre_arguments"]), daemon=True).start()
+        self.charger_cerveau()
+        threading.Thread(target=self._envoyer_annonces, daemon=True, name="annonces-vers-voix").start()
+        if self.args.lanceur:
+            threading.Thread(target=self._surveiller_lanceur, args=(self.args.lanceur,), daemon=True).start()
+        from core import mise_a_jour
+        mise_a_jour.demarrer(self.cfg, self.etat)
+        self.etat.changer("repos", "Prêt")
+        log.info("Jarvis est prêt (moteur léger : la voix est dans JarvisVoix.exe).")
+        try:
+            self.etat.quitter.wait()
+        finally:
+            if icone:
+                icone.arreter()
+            voix.quitter()                 # JarvisVoix s'arrête avec nous (le lanceur l'arrête aussi, au cas où)
+            if avec_barre and not self.etat.redemarrer and not self.etat.couper_voix:
+                self.givre.quitter()
+        if self.etat.couper_voix:
+            log.info("Voix coupée : la barre reste, Jarvis.exe attend qu'elle la rallume.")
+            return CODE_SANS_VOIX
+        return CODE_REDEMARRER if self.etat.redemarrer else 0
+
+    def _brancher_voix_rust(self, voix):
+        """Ce que les modules (voix, paramètres) appellent pour la voix, la transcription et le micro."""
+        ctx = self.ctx
+        ctx.changer_voix = self.changer_voix_rust
+        ctx.voix_actuelle = self._voix_actuelle_rust
+        ctx.transcription_actuelle = lambda: "parakeet"
+        ctx.changer_transcription = self._changer_transcription_rust
+        ctx.changer_micro = lambda nom: threading.Thread(target=voix.changer_micro, args=(nom,), daemon=True).start()
+
+        def liste_micros(actuel: str = "") -> list:
+            micros = voix.micros()
+            return micros or [{"valeur": "", "titre": "Celui de Windows"}]
+        ctx.liste_micros = liste_micros
+
+    def _voix_actuelle_rust(self):
+        v = self.voixrust.voix()
+        return v.get("actuelle") if v else self.cfg["voix"].get("voix")
+
+    def changer_voix_rust(self, nom: str):
+        """Change la voix de JarvisVoix et la garde dans config.toml (sans l'annoncer : c'est l'appelant qui parle)."""
+        if not self.voixrust.changer_voix(nom, annoncer=False):
+            raise RuntimeError(f"JarvisVoix n'a pas pu passer sur la voix {nom}")
+        self.cfg["voix"]["voix"] = nom
+        try:
+            config.ecrire_valeur("voix", "voix", nom)
+        except Exception:  # noqa: BLE001
+            log.exception("config.toml non modifié")
+
+    def _changer_voix_et_dire_rust(self, nom: str):
+        try:
+            self.changer_voix_rust(nom)
+            self.etat.annoncer("Voici ma nouvelle voix. Elle te plaît ?")
+        except Exception:  # noqa: BLE001
+            log.exception("changement de voix")
+            self.etat.annoncer("Je n'ai pas réussi à changer de voix.")
+
+    def _changer_transcription_rust(self, modele: str, annoncer: bool = False):
+        """JarvisVoix n'a qu'un moteur de transcription (Parakeet) : pas de changement à chaud."""
+        log.info("Transcription « %s » demandée : JarvisVoix garde Parakeet", modele)
+        if annoncer:
+            self.etat.annoncer("Je t'écoute uniquement avec Parakeet pour l'instant.")
+
+    def _envoyer_annonces(self):
+        """Les phrases que les modules veulent dire (`etat.annoncer`) partent vers la voix de JarvisVoix."""
+        while not self.etat.quitter.is_set():
+            try:
+                phrase = self.etat.annonces.get(timeout=0.5)
+            except queue.Empty:
+                continue
+            for _ in range(60):                        # JarvisVoix démarre peut-être encore (jusqu'à ~30 s)
+                if self.voixrust.dire(phrase) or self.etat.quitter.wait(0.5):
+                    break
+
+    def _copier_etat_vocal(self):
+        """Sans la barre, l'icône près de l'horloge suit l'état que JarvisVoix annonce."""
+        dernier = None
+        while not self.etat.quitter.wait(1):
+            vocal = self.voixrust.etat(0.5)
+            if vocal and (vocal.get("etat"), vocal.get("micro")) != dernier:
+                dernier = (vocal.get("etat"), vocal.get("micro"))
+                self.etat.micro = bool(vocal.get("micro", True))
+                self.etat.changer(str(vocal.get("etat", "repos")), str(vocal.get("texte", "")))
+
     def _surveiller_lanceur(self, pid: int):
         """Si Jarvis.exe disparaît (tué dans le gestionnaire des tâches), le moteur s'arrête aussi."""
         import psutil
         while not self.etat.quitter.wait(2):
             if not psutil.pid_exists(pid):
                 log.info("Jarvis.exe a disparu : j'arrête le moteur.")
+                if getattr(self.args, "modules", False):
+                    logging.shutdown()
+                    os._exit(0)
                 self.etat.quitter.set()
 
     def _entree_clavier(self):
@@ -809,7 +956,13 @@ def main():
     p.add_argument("--clavier", action="store_true", help="Entrée pour parler")
     p.add_argument("--texte", action="store_true", help="écrire au lieu de parler")
     p.add_argument("--test", action="store_true", help="test complet sans micro, actions simulées")
+    p.add_argument("--sans-voix", action="store_true", dest="sans_voix",
+                   help="moteur léger sans bibliothèque audio ni IA : la voix est dans JarvisVoix.exe")
     p.add_argument("--lanceur", type=int, default=0, help=argparse.SUPPRESS)   # PID de Jarvis.exe
+    p.add_argument("--modules", action="store_true", help="Python de secours de JarvisVoix.exe : le registre des modules seul")
+    p.add_argument("--port", type=int, default=0, help="avec --modules : port interne (défaut : [serveur] port_modules)")
+    p.add_argument("--inactif", type=float, default=600, help="avec --modules : s'arrête après N secondes sans requête (0 = jamais)")
+    p.add_argument("--hote-port", type=int, default=0, dest="hote_port", help=argparse.SUPPRESS)
     args = p.parse_args()
     journal.configurer(sans_console=args.service)
     # un plantage « dur » (dans une bibliothèque en C) ne laisse rien dans jarvis.log : on le note ici
@@ -826,6 +979,8 @@ def main():
             code = Jarvis(args).test()
         elif args.texte:
             code = Jarvis(args).texte()
+        elif args.modules:
+            code = Jarvis(args).service_modules()
         elif not instance_unique():
             log.info("Jarvis tourne déjà.")
         else:

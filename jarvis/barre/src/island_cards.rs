@@ -357,11 +357,13 @@ pub(crate) fn header(c: &mut Ctx, r: &R, w: f32) {
     }
     // bouton IA en premier : Complète → Semi → Coupée (au survol de cette barre, toujours, ou caché)
     let survol = r.st.souris.is_some_and(|(_, my)| my >= c.oy && my < c.oy + 42.0 * c.s);
-    let montre = match cf.ia_bouton {
-        1 => true,
-        2 => false,
-        _ => survol,
-    };
+    // « IA COUPÉE » reste toujours visible (même bouton caché) : on voit que plus rien ne tourne
+    let montre = cf.ia_niveau == 2
+        || match cf.ia_bouton {
+            1 => true,
+            2 => false,
+            _ => survol,
+        };
     let mut x0 = 22.0;
     if montre {
         let (nom, col) = match cf.ia_niveau {

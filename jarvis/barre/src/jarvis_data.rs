@@ -101,6 +101,10 @@ fn agent(secs: u64) -> ureq::Agent {
 pub fn fetch(out: &Out, name: &str) {
     let (out, name) = (out.clone(), name.to_string());
     std::thread::spawn(move || {
+        if crate::ia::coupee() {
+            out.send(Msg::JData(name, Err("L'IA est coupée.".into())));
+            return;
+        }
         let r = agent(8)
             .get(&format!("{}/api/{name}", crate::jarvis_link::BASE))
             .call()
@@ -121,6 +125,10 @@ pub fn act(out: &Out, name: &str, body: Value) {
         } else {
             if let Err(e) = &r {
                 crate::sys::log(&format!("Jarvis /api/{name} : {e}"));
+            }
+            if crate::ia::coupee() {
+                out.send(Msg::JData(name, Err("L'IA est coupée.".into())));
+                return;
             }
             let g = agent(8)
                 .get(&format!("{}/api/{name}", crate::jarvis_link::BASE))

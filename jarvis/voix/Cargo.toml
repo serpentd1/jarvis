@@ -1,0 +1,54 @@
+[package]
+name = "jarvis-voix"
+version = "0.1.0"
+edition = "2024"
+description = "JarvisVoix.exe : la boucle vocale de Jarvis (mot-cle, ecoute, cerveau, reponse parlee), en Rust"
+
+[[bin]]
+name = "JarvisVoix"
+path = "src/main.rs"
+
+[features]
+default = []
+# Branche les vraies bibliotheques (ecoute-reelle : voix-ecoute ; parole-reelle : voix-parole ; reels = les deux,
+# avec ONNX Runtime). Sans elles : implementations factices.
+reels = ["ecoute-reelle", "parole-reelle"]
+ecoute-reelle = ["dep:voix-ecoute", "dep:ort"]
+parole-reelle = ["dep:voix-parole", "dep:ort"]
+
+[dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+jarvis-registre = { path = "../registre" }
+jarvis-modules-exemple = { path = "../modules-exemple" }
+jarvis-modules-systeme = { path = "../modules-systeme" }
+jarvis-modules-web = { path = "../modules-web" }
+jarvis-modules-donnees = { path = "../modules-donnees" }
+jarvis-modules-ia = { path = "../modules-ia" }
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+regex-lite = "0.1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Threading",
+    "Win32_System_ProcessStatus",
+    "Win32_System_JobObjects",
+] }
+# Meme version epinglee que dans jarvis\voix-ecoute\Cargo.toml (a garder identique).
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"], optional = true }
+voix-ecoute = { path = "../voix-ecoute", optional = true }
+voix-parole = { path = "../voix-parole", optional = true }
+
+[dev-dependencies]
+tiny_http = "0.12"
+serde_json = { version = "1", features = ["preserve_order"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
+
+# Optimise pour la taille : le moteur vocal doit rester le plus leger possible en memoire.
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+strip = true
+# unwind : un outil Rust qui panique ne doit pas tuer la voix (le registre attrape la panique)
+panic = "unwind"

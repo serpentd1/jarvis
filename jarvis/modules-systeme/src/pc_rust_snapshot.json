@@ -1,0 +1,945 @@
+{
+ "outils": [
+  {
+   "type": "function",
+   "function": {
+    "name": "alarme_telephone",
+    "description": "Crée une alarme dans l'appli Horloge du TÉLÉPHONE (pas du PC).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "heure": {
+       "description": "heure, ex. 07:30",
+       "type": "string"
+      },
+      "nom": {
+       "description": "nom de l'alarme",
+       "type": "string"
+      }
+     },
+     "required": [
+      "heure"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "minuteur_telephone",
+    "description": "Lance un minuteur sur le TÉLÉPHONE (pas sur le PC).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "duree": {
+       "description": "durée, ex. 5 minutes",
+       "type": "string"
+      },
+      "nom": {
+       "description": "nom du minuteur",
+       "type": "string"
+      }
+     },
+     "required": [
+      "duree"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "sonner_telephone",
+    "description": "Fait sonner le TÉLÉPHONE à fond (même en silencieux), avec vibration et flash, pour le retrouver.",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "arreter_sonnerie_telephone",
+    "description": "Arrête la sonnerie du téléphone.",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "localiser_telephone",
+    "description": "Dit où est le téléphone (même Wi-Fi ? dernière position, batterie).",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "batterie_telephone",
+    "description": "Dit la batterie du téléphone.",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "messages_telephone",
+    "description": "Lit les notifications reçues sur le téléphone (SMS, WhatsApp, Discord…) : filtre = importants, sms ou tous.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "filtre": {
+       "description": "importants, sms ou tous",
+       "type": "string"
+      }
+     },
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "mode_telephone",
+    "description": "Met le téléphone en silencieux, vibreur ou sonnerie.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "mode": {
+       "description": "silencieux, vibreur ou sonnerie",
+       "type": "string"
+      }
+     },
+     "required": [
+      "mode"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "lampe_telephone",
+    "description": "Allume ou éteint la lampe torche du téléphone.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "etat": {
+       "description": "allumer ou eteindre",
+       "type": "string"
+      }
+     },
+     "required": [
+      "etat"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "photo_telephone",
+    "description": "Ouvre l'appareil photo du téléphone.",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "repondre_telephone",
+    "description": "Envoie un message depuis le téléphone (réponse WhatsApp/SMS…) à quelqu'un, après confirmation.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "a": {
+       "description": "nom de la personne",
+       "type": "string"
+      },
+      "texte": {
+       "description": "message à envoyer",
+       "type": "string"
+      }
+     },
+     "required": [
+      "a",
+      "texte"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "appeler_telephone",
+    "description": "Appelle quelqu'un avec le téléphone : appel normal, ou appel vocal WhatsApp (appli = whatsapp). Toujours après confirmation.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "a": {
+       "description": "nom ou numéro",
+       "type": "string"
+      },
+      "appli": {
+       "description": "telephone (par défaut) ou whatsapp",
+       "type": "string"
+      }
+     },
+     "required": [
+      "a"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "whatsapp_lire",
+    "description": "Lit WhatsApp sur le PC : les dernières discussions (sans contact, avec les non lus) ou les derniers messages d'une personne.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "a": {
+       "description": "contact (vide = les dernières discussions)",
+       "type": "string"
+      }
+     },
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "whatsapp_envoyer",
+    "description": "Envoie un message WhatsApp depuis l'appli du PC. Toujours après confirmation (Jarvis relit le message).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "a": {
+       "description": "nom du contact",
+       "type": "string"
+      },
+      "texte": {
+       "description": "le message à envoyer, mot pour mot",
+       "type": "string"
+      }
+     },
+     "required": [
+      "a",
+      "texte"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "changer_modele",
+    "description": "Change le modèle d'IA de Jarvis : le plus fort (550B), le rapide qui voit les images (120B), le très rapide (30B), celui de ce PC (LM Studio, gratuit) ou auto.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "choix": {
+       "description": "fort, rapide images, tres rapide, local ou auto",
+       "type": "string"
+      }
+     },
+     "required": [
+      "choix"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "devoirs_faits",
+    "description": "Coche comme faits les devoirs Pronote d'un jour (et d'une matière si donnée). Ex. « j'ai fini tous mes devoirs pour demain », « coche les devoirs de maths de lundi ».",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "jour": {
+       "description": "aujourd'hui, demain, lundi… ou JJ/MM ; demain par défaut",
+       "type": "string"
+      },
+      "matiere": {
+       "description": "matière ; vide = tous les devoirs du jour",
+       "type": "string"
+      }
+     },
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "renommer_minuteur",
+    "description": "Renomme le dernier minuteur lancé sur le PC (une alarme n'a pas de nom). Ex. « renomme le minuteur en pâtes ».",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "nom": {
+       "description": "nouveau nom",
+       "type": "string"
+      }
+     },
+     "required": [
+      "nom"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "imprimante_3d",
+    "description": "Imprimante 3D (Elegoo) : où en est l'impression (%, temps restant, températures), mettre en pause, reprendre, arrêter, allumer ou éteindre sa lumière.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "action": {
+       "description": "etat, pause, reprendre, arreter, allumer la lumiere ou eteindre la lumiere",
+       "type": "string"
+      }
+     },
+     "required": [
+      "action"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "cours_pai",
+    "description": "Emploi du temps aménagé (PAI) : note qu'il ne va pas à un cours, ou qu'il y va finalement. Ex. « je ne vais pas en maths demain », « finalement je vais en SVT lundi ».",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "heure": {
+       "description": "heure du cours, ex. 14:00, si besoin",
+       "type": "string"
+      },
+      "jour": {
+       "description": "aujourd'hui, demain, lundi… ou JJ/MM",
+       "type": "string"
+      },
+      "matiere": {
+       "description": "matière du cours ; vide = tous les cours du jour",
+       "type": "string"
+      },
+      "y_va": {
+       "description": "oui s'il y va finalement, non s'il n'y va pas",
+       "type": "string"
+      }
+     },
+     "required": [
+      "jour",
+      "y_va"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "appeler_whatsapp_pc",
+    "description": "Lance un appel vocal WHATSAPP depuis l'appli WhatsApp du PC (quand l'utilisateur dit « avec WhatsApp », « sur WhatsApp », « depuis WhatsApp »). Toujours après confirmation.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "a": {
+       "description": "nom du contact ou numéro",
+       "type": "string"
+      }
+     },
+     "required": [
+      "a"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "message_vers_telephone",
+    "description": "Affiche une notification sur le téléphone (un rappel, un texte à garder).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "texte": {
+       "description": "texte à afficher",
+       "type": "string"
+      }
+     },
+     "required": [
+      "texte"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "lister_dossier",
+    "description": "Liste ce qu'il y a dans un dossier.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "chemin_dossier": {
+       "description": "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)",
+       "type": "string"
+      }
+     },
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "lire_fichier",
+    "description": "Lit un fichier texte ou de code.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "chemin_fichier": {
+       "description": "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "chemin_fichier"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "creer_fichier",
+    "description": "Crée (ou écrase, après confirmation) un fichier avec ce contenu.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "chemin_fichier": {
+       "description": "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)",
+       "type": "string"
+      },
+      "contenu": {
+       "description": "texte complet du fichier",
+       "type": "string"
+      }
+     },
+     "required": [
+      "chemin_fichier"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "ajouter_au_fichier",
+    "description": "Ajoute du texte à la fin d'un fichier.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "chemin_fichier": {
+       "description": "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)",
+       "type": "string"
+      },
+      "texte": {
+       "description": "texte à ajouter",
+       "type": "string"
+      }
+     },
+     "required": [
+      "chemin_fichier",
+      "texte"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "remplacer_dans_fichier",
+    "description": "Remplace un texte exact par un autre dans un fichier (après confirmation).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "ancien": {
+       "description": "texte exact à trouver",
+       "type": "string"
+      },
+      "chemin_fichier": {
+       "description": "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)",
+       "type": "string"
+      },
+      "nouveau": {
+       "description": "texte de remplacement",
+       "type": "string"
+      }
+     },
+     "required": [
+      "chemin_fichier",
+      "ancien",
+      "nouveau"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "modifier_fichier_ia",
+    "description": "Modifie un fichier de code ou une page selon une consigne (l'IA réécrit, l'utilisateur confirme).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "chemin_fichier": {
+       "description": "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)",
+       "type": "string"
+      },
+      "consigne": {
+       "description": "ce qu'il faut changer",
+       "type": "string"
+      }
+     },
+     "required": [
+      "chemin_fichier",
+      "consigne"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "creer_dossier",
+    "description": "Crée un dossier.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "chemin_dossier": {
+       "description": "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "chemin_dossier"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "deplacer",
+    "description": "Déplace ou renomme un fichier ou un dossier.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "destination": {
+       "description": "nouveau chemin ou dossier",
+       "type": "string"
+      },
+      "source": {
+       "description": "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "source",
+      "destination"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "copier_fichier",
+    "description": "Copie un fichier ou un dossier.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "destination": {
+       "description": "chemin ou dossier de destination",
+       "type": "string"
+      },
+      "source": {
+       "description": "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "source",
+      "destination"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "supprimer",
+    "description": "Met un fichier ou un dossier à la corbeille (après confirmation).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "chemin_element": {
+       "description": "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "chemin_element"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "ouvrir_fichier",
+    "description": "Ouvre un fichier ou un dossier avec son programme (page web = navigateur).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "chemin_element": {
+       "description": "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)",
+       "type": "string"
+      }
+     },
+     "required": [
+      "chemin_element"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "creer_page_web",
+    "description": "Crée une page web (HTML, CSS, JavaScript) sur un sujet et l'ouvre dans le navigateur.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "nom": {
+       "description": "nom court de la page",
+       "type": "string"
+      },
+      "sujet": {
+       "description": "ce que doit contenir la page",
+       "type": "string"
+      }
+     },
+     "required": [
+      "sujet"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "modifier_page_web",
+    "description": "Modifie une page web créée par Jarvis selon une consigne, puis la rouvre.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "consigne": {
+       "description": "ce qu'il faut changer",
+       "type": "string"
+      },
+      "nom": {
+       "description": "nom de la page",
+       "type": "string"
+      }
+     },
+     "required": [
+      "nom",
+      "consigne"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "executer_powershell",
+    "description": "Exécute une commande PowerShell et dit le résultat (confirmation si elle modifie le PC).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "commande": {
+       "description": "commande PowerShell",
+       "type": "string"
+      }
+     },
+     "required": [
+      "commande"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "fermer_processus",
+    "description": "Force la fermeture d'un processus par son nom (ex. chrome.exe), après confirmation.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "nom": {
+       "description": "nom du processus",
+       "type": "string"
+      }
+     },
+     "required": [
+      "nom"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "reessayer_appel",
+    "description": "Refait le dernier appel (téléphone ou WhatsApp), par exemple quand il n'a pas marché.",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "lister_fenetres",
+    "description": "Dit quelles applications et fenêtres sont ouvertes sur le PC (et les onglets visibles du navigateur).",
+    "parameters": {
+     "type": "object",
+     "properties": {},
+     "required": []
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "premier_plan",
+    "description": "Met une application ou une fenêtre déjà ouverte au premier plan, devant les autres (navigateur, Discord, Spotify…).",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "nom": {
+       "description": "application ou titre de la fenêtre, ex. navigateur",
+       "type": "string"
+      }
+     },
+     "required": [
+      "nom"
+     ]
+    }
+   }
+  },
+  {
+   "type": "function",
+   "function": {
+    "name": "ranger_dossier",
+    "description": "Range un dossier (le bureau par défaut) : met les fichiers dans des dossiers par type (Images, Documents, Vidéos, Musique, Archives), après confirmation. Ne touche pas aux raccourcis ni aux programmes.",
+    "parameters": {
+     "type": "object",
+     "properties": {
+      "chemin_dossier": {
+       "description": "dossier à ranger, bureau par défaut",
+       "type": "string"
+      }
+     },
+     "required": []
+    }
+   }
+  }
+ ],
+ "regles": [
+  {
+   "motif": "^(?:fais|fait|faire) sonner (?:mon |le |ton )?(?:telephone|portable|tel|smartphone)\\b",
+   "outil": "sonner_telephone",
+   "args": {},
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:arrete|stop|stoppe|coupe)(?: de)? (?:sonner|la sonnerie)|^c'est bon je l'ai (?:trouve|retrouve)",
+   "outil": "arreter_sonnerie_telephone",
+   "args": {},
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:ou est|ou se trouve|j'ai perdu|je trouve plus|je ne trouve plus|retrouve) (?:mon |le |ton )?(?:telephone|portable|tel|smartphone)",
+   "outil": "localiser_telephone",
+   "args": {},
+   "priorite": 5
+  },
+  {
+   "motif": "\\b(?:alarme|reveil|reveille)\\b.*\\b(?:sur|dans) (?:mon |le |ton )?(?:telephone|portable|tel|smartphone)\\b|\\b(?:sur|dans) (?:mon |le |ton )?(?:telephone|portable|tel|smartphone)\\b.*\\b(?:alarme|reveil)\\b",
+   "outil": "alarme_telephone",
+   "args": {
+    "heure": "$$"
+   },
+   "priorite": 5
+  },
+  {
+   "motif": "\\b(?:minuteur|minuterie|timer)\\b.*\\b(?:sur|dans) (?:mon |le |ton )?(?:telephone|portable|tel|smartphone)\\b|\\b(?:sur|dans) (?:mon |le |ton )?(?:telephone|portable|tel|smartphone)\\b.*\\b(?:minuteur|minuterie|timer)\\b",
+   "outil": "minuteur_telephone",
+   "args": {
+    "duree": "$$"
+   },
+   "priorite": 5
+  },
+  {
+   "motif": "\\bbatterie\\b.*(?:mon |le |ton )?(?:telephone|portable|tel|smartphone)\\b",
+   "outil": "batterie_telephone",
+   "args": {},
+   "priorite": 5
+  },
+  {
+   "motif": "\\b(?:messages?|notifs?|notifications?|sms)\\b.*\\bimportants?\\b|\\bimportants?\\b.*\\b(?:messages?|telephone|portable)\\b",
+   "outil": "messages_telephone",
+   "args": {
+    "filtre": "importants"
+   },
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:lis|lit|lire|montre)(?: moi)? (?:mes |les )?(?:derniers? )?sms",
+   "outil": "messages_telephone",
+   "args": {
+    "filtre": "sms"
+   },
+   "priorite": 5
+  },
+  {
+   "motif": "^mets? (?:mon |le |ton )?(?:telephone|portable|tel|smartphone) en (?P<mode>silencieux|vibreur|sonnerie|normal)",
+   "outil": "mode_telephone",
+   "args": {
+    "mode": "$mode"
+   },
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:allume|active|ouvre) (?:la )?(?:lampe torche|lampe|torche|flash) (?:du|de mon|de ton) (?:telephone|portable|tel)",
+   "outil": "lampe_telephone",
+   "args": {
+    "etat": "allumer"
+   },
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:eteins|coupe|ferme) (?:la )?(?:lampe torche|lampe|torche|flash) (?:du|de mon|de ton) (?:telephone|portable|tel)",
+   "outil": "lampe_telephone",
+   "args": {
+    "etat": "eteindre"
+   },
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:prends|prend) (?:une )?photo(?: (?:avec|sur) (?:mon |le |ton )?(?:telephone|portable|tel|smartphone))?$",
+   "outil": "photo_telephone",
+   "args": {},
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:appelle|appel|appeler|telephone a|passe un appel a) (?P<a>.+?)(?: (?:avec|sur|par|via|depuis|en|dans))? what'?s ?app (?:sur|avec|depuis|de|du) (?:mon |le |ton )?(?:telephone|portable|tel|smartphone)$",
+   "outil": "appeler_telephone",
+   "args": {
+    "a": "$a",
+    "appli": "whatsapp"
+   },
+   "priorite": 3
+  },
+  {
+   "motif": "^(?:appelle|appel|appeler|telephone a|passe un appel a) (?P<a>.+?)(?: (?:avec|sur|par|via|depuis|en|dans))? what'?s ?app(?: (?:sur|du|de) (?:le |mon |l')?(?:pc|ordi|ordinateur))?$",
+   "outil": "appeler_whatsapp_pc",
+   "args": {
+    "a": "$a"
+   },
+   "priorite": 4
+  },
+  {
+   "motif": "^(?:appelle|appel|appeler|telephone a) (?P<a>.+?)(?: (?:avec|sur|depuis) (?:mon |le |ton )?(?:telephone|portable|tel|smartphone))?$",
+   "outil": "appeler_telephone",
+   "args": {
+    "a": "$a"
+   },
+   "priorite": 6
+  },
+  {
+   "motif": "^(?:reponds|repond|envoie un (?:sms|message)) a (?P<a>.+?) (?:sur (?:mon |le |ton )?(?:telephone|portable|tel|smartphone)|sur whatsapp|par sms) (?:que |qui dit |pour dire que )?(?P<texte>.+)$",
+   "outil": "repondre_telephone",
+   "args": {
+    "a": "$a",
+    "texte": "$texte"
+   },
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:reessaie|reessaye|reesaie|re essaie|recommence|refais|retente|relance)(?: l'?\\s?appel| d'?\\s?appeler| de l'?\\s?appeler| encore)?$",
+   "outil": "reessayer_appel",
+   "args": {},
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:dis moi|quel|quels|quelle|quelles|liste|montre|donne|c'est quoi)\\b.*\\b(?:applications?|applis?|fenetres?|programmes?|logiciels?)\\b.*\\b(?:ouverte?s?|lancee?s?|en cours|arriere plan)\\b",
+   "outil": "lister_fenetres",
+   "args": {},
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:mets?|met|remets?|passe|ramene|affiche)(?: moi)? (?P<nom>.+?) (?:en|au) (?:premier plan|avant plan|avant)$",
+   "outil": "premier_plan",
+   "args": {
+    "nom": "$nom"
+   },
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:fais|fait|faire)(?: moi)?(?: du| le| un)? (?:tri|menage|rangement) (?:sur|dans|de|du) (?P<d>.+)$",
+   "outil": "ranger_dossier",
+   "args": {
+    "chemin_dossier": "$d"
+   },
+   "priorite": 5
+  },
+  {
+   "motif": "^(?:range|ranger|trie|trier)(?: moi)? (?P<d>(?:mon |le |mes |ma )?(?:bureau|telechargements?|documents?))$",
+   "outil": "ranger_dossier",
+   "args": {
+    "chemin_dossier": "$d"
+   },
+   "priorite": 5
+  }
+ ]
+}

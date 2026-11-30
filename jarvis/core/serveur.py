@@ -15,7 +15,10 @@
   GET  /extension                 WebSocket de l'extension Chrome
   POST /cerveau/…                 registre pour le cerveau Rust de la barre (cerveau.rs) : avant {"texte"},
                                   outils, outil {"nom","args"}, confirmer {"id"}, contexte {"question"},
-                                  apres {"question","reponse"}
+                                  apres {"question","reponse"} ; et, pour JarvisVoix : fin (fin de conversation)
+
+Mode « sans voix » (Python sans bibliothèque audio) : la voix est dans JarvisVoix.exe (127.0.0.1:47804). Ce serveur
+relaie alors /etat (état vocal fusionné), /ecouter, /micro, /dire, /voix et /demander vers lui (core/voixrust.py).
 
 Sécurité : une page web ne peut pas piloter Jarvis (en-tête Origin refusé, sauf l'extension).
 """
@@ -30,8 +33,9 @@ log = logging.getLogger("serveur")
 
 class Serveur:
     def __init__(self, port: int, etat, pont, obtenir_cerveau, lire_reponses_ile, voix_actuelle=None,
-                 changer_voix=None):
+                 changer_voix=None, voixrust=None):
         self.port, self.etat, self.pont = port, etat, pont
+        self.voixrust = voixrust                 # JarvisVoix.exe (None = moteur vocal Python intégré)
         self.obtenir_cerveau = obtenir_cerveau
         self.lire_reponses_ile = lire_reponses_ile
         self.voix_actuelle, self.changer_voix = voix_actuelle, changer_voix
@@ -43,12 +47,13 @@ class Serveur:
         self.pret.wait(5)
         return self.erreur is None
 
-    def _fil(self):
-        boucle = asyncio.new_event_loop()
-        asyncio.set_event_loop(boucle)
-        self.pont.boucle = boucle
-        appli = web.Application(middlewares=[self._securite], client_max_size=256 * 1024)
-        appli.add_routes([
+    avec_priorite = False        # True (mode --modules) : « avant » ajoute la priorité de la règle, pour JarvisVoix
+
+    def _middlewares(self):
+        return [self._securite]
+
+    def _routes(self):
+        return [
             web.get("/", self._accueil), web.get("/etat", self._etat), web.post("/demander", self._demander),
             web.post("/ecouter", self._ecouter), web.post("/micro", self._micro), web.post("/oublier", self._oublier),
             web.post("/dire", self._dire), web.post("/quitter", self._quitter), web.post("/redemarrer", self._redemarrer),
@@ -58,7 +63,14 @@ class Serveur:
             web.get("/api/{nom}", self._api), web.post("/api/{nom}", self._api),
             web.get("/extension", self._extension),
             web.post("/cerveau/{quoi}", self._cerveau),
-        ])
+        ]
+
+    def _fil(self):
+        boucle = asyncio.new_event_loop()
+        asyncio.set_event_loop(boucle)
+        self.pont.boucle = boucle
+        appli = web.Application(middlewares=self._middlewares(), client_max_size=256 * 1024)
+        appli.add_routes(self._routes())
         lanceur = web.AppRunner(appli, access_log=None)
         try:
             boucle.run_until_complete(lanceur.setup())
@@ -94,10 +106,19 @@ class Serveur:
             "GET /etat", "POST /demander", "POST /ecouter", "POST /micro", "POST /oublier", "POST /dire",
             "POST /quitter", "GET /extension (WebSocket)"]})
 
+    async def _hors_boucle(self, fonction, *args):
+        return await asyncio.get_running_loop().run_in_executor(None, fonction, *args)
+
     async def _etat(self, _r):
         e = self.etat
-        return web.json_response({"ok": True, "nom": "Jarvis", "etat": e.etat, "micro": e.micro,
-                                  "texte": e.dernier_texte, "extension": self.pont.connecte})
+        etat, micro, texte = e.etat, e.micro, e.dernier_texte
+        if self.voixrust is not None:
+            vocal = await self._hors_boucle(self.voixrust.etat)       # l'état vocal vient de JarvisVoix
+            if vocal:
+                etat, micro, texte = vocal.get("etat", etat), vocal.get("micro", micro), vocal.get("texte", texte)
+                e.micro = bool(micro)
+        return web.json_response({"ok": True, "nom": "Jarvis", "etat": etat, "micro": micro,
+                                  "texte": texte, "extension": self.pont.connecte})
 
     async def _demander(self, requete):
         d = await self._json(requete)
@@ -108,17 +129,30 @@ class Serveur:
         if cerveau is None:
             return web.json_response({"ok": False, "reponse": "Je démarre encore, réessaie dans quelques secondes."})
         source = str(d.get("source", "ile"))
+        if self.voixrust is not None and not d.get("direct"):
+            # même orchestration que la voix (sans transcription) : JarvisVoix interroge la barre,
+            # et revient ici avec « direct » si la barre est absente (cerveau de secours Python)
+            r = await self._hors_boucle(self.voixrust.demander, texte, source)
+            if r and r[0] == 200 and isinstance(r[1], dict) and "reponse" in r[1]:
+                return web.json_response(r[1], status=200)
         rep = await asyncio.get_running_loop().run_in_executor(None, cerveau.repondre, texte, source)
         if source != "voix" and self.lire_reponses_ile():
             self.etat.annoncer(rep.texte)
         return web.json_response({"ok": True, "reponse": rep.texte, "attend_confirmation": rep.suivi})
 
     async def _ecouter(self, _r):
+        if self.voixrust is not None:
+            await self._hors_boucle(self.voixrust.ecouter)
         self.etat.ecouter_maintenant.set()
         return web.json_response({"ok": True})
 
     async def _micro(self, requete):
         d = await self._json(requete)
+        if self.voixrust is not None:
+            r = await self._hors_boucle(self.voixrust.micro, d.get("actif"))
+            if r is not None:
+                self.etat.micro = bool(r.get("micro", self.etat.micro))
+                return web.json_response({"ok": True, "micro": self.etat.micro})
         self.etat.micro = bool(d.get("actif", not self.etat.micro))
         return web.json_response({"ok": True, "micro": self.etat.micro})
 
@@ -130,7 +164,7 @@ class Serveur:
 
     async def _dire(self, requete):
         d = await self._json(requete)
-        self.etat.annoncer(str(d.get("texte", "")).strip())
+        self.etat.annoncer(str(d.get("texte", "")).strip())     # (en mode « sans voix », envoyé à JarvisVoix)
         return web.json_response({"ok": True})
 
     async def _quitter(self, _r):
@@ -138,12 +172,16 @@ class Serveur:
         return web.json_response({"ok": True})
 
     async def _voix(self, _r):
-        from .tts import CATALOGUE
+        from .catalogue import CATALOGUE
+        if self.voixrust is not None:
+            r = await self._hors_boucle(self.voixrust.voix)
+            if r:
+                return web.json_response(r)
         return web.json_response({"ok": True, "actuelle": self.voix_actuelle() if self.voix_actuelle else None,
                                   "voix": [{"nom": n, "titre": v["titre"]} for n, v in CATALOGUE.items()]})
 
     async def _choisir_voix(self, requete):
-        from .tts import CATALOGUE
+        from .catalogue import CATALOGUE
         nom = str((await self._json(requete)).get("nom", ""))
         if nom not in CATALOGUE or not self.changer_voix:
             return web.json_response({"ok": False, "erreur": f"voix inconnue : {nom}"}, status=400)
@@ -179,10 +217,11 @@ class Serveur:
         d = await self._json(requete)
         quoi = requete.match_info["quoi"]
         actions = {
-            "avant": lambda: cerveau.avant(str(d.get("texte", ""))),
+            "avant": lambda: cerveau.avant(str(d.get("texte", "")), self.avec_priorite),
             "outils": lambda: {"outils": cerveau.reg.schemas()},
             "outil": lambda: cerveau.executer_outil(str(d.get("nom", "")), d.get("args") or {}),
             "confirmer": lambda: cerveau.confirmer(d.get("id") or 0),
+            "fin": lambda: {"dire": cerveau.fin_conversation() or ""},
             "contexte": lambda: {"texte": cerveau._contexte(str(d.get("question", "")))},
             "apres": lambda: cerveau.apres_echange(str(d.get("question", "")), str(d.get("reponse", ""))) or {},
         }

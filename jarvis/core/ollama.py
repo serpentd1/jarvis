@@ -3,6 +3,7 @@
 ou une clé d'API collée dans ses réglages (gratuite d'abord, puis payante).
 Si la barre ne répond pas, Jarvis retombe sur Ollama directement (ancien comportement, en secours).
 """
+import json
 import logging
 import os
 import re
@@ -91,17 +92,30 @@ def _discuter_ollama(cfg: dict, messages: list, temperature: float, max_mots: in
         return None
 
 
+def _noter_lancement(pid: int, exe: str) -> None:
+    """Note l'Ollama lancé par Jarvis (%APPDATA%\\Jarvis\\ollama-lance-par-jarvis.json) : quand l'utilisateur
+    coupe l'IA depuis l'île, la barre lit ce fichier et l'arrête (elle vérifie que le PID est bien un Ollama)."""
+    try:
+        config.DONNEES.mkdir(parents=True, exist_ok=True)
+        (config.DONNEES / "ollama-lance-par-jarvis.json").write_text(
+            json.dumps({"pid": pid, "exe": exe}), encoding="utf-8")
+    except Exception:  # noqa: BLE001
+        log.exception("Impossible de noter le PID d'Ollama")
+
+
 def assurer_lance(url: str, attente: float = 20) -> bool:
     if repond(url):
         return True
     appli = Path(os.environ.get("LOCALAPPDATA", "")) / "Programs" / "Ollama" / "ollama app.exe"
     if appli.is_file():
         log.info("Ollama ne répond pas : je le lance (%s)", appli)
-        subprocess.Popen([str(appli)], creationflags=SANS_FENETRE)
+        p = subprocess.Popen([str(appli)], creationflags=SANS_FENETRE)
+        _noter_lancement(p.pid, str(appli))
     elif exe := shutil.which("ollama"):
         log.info("Ollama ne répond pas : je lance « ollama serve »")
-        subprocess.Popen([exe, "serve"], creationflags=SANS_FENETRE,
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        p = subprocess.Popen([exe, "serve"], creationflags=SANS_FENETRE,
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        _noter_lancement(p.pid, exe)
     else:
         log.error("Ollama n'est pas installé : https://ollama.com/download")
         return False

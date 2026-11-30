@@ -22,6 +22,8 @@ pub enum Src {
     Jarvis,
     /// Sections de la grande appli : montrer / cacher, monter / descendre.
     Sections,
+    /// Fond d'écran animé (fond.rs).
+    Fond,
 }
 
 pub struct Page {
@@ -31,7 +33,7 @@ pub struct Page {
     pub src: &'static [Src],
 }
 
-pub const PAGES: [Page; 21] = [
+pub const PAGES: [Page; 22] = [
     Page { nom: "Grande appli", groupe: "Grande appli", src: &[Src::Ile(14), Src::Sections] },
     Page { nom: "Couleurs et fond", groupe: "", src: &[Src::Ile(15)] },
     Page { nom: "Texte et lisibilité", groupe: "", src: &[Src::Ile(16), Src::Ile(3)] },
@@ -65,6 +67,7 @@ pub const PAGES: [Page; 21] = [
     Page { nom: "Comptes", groupe: "", src: &[Src::Par(3)] },
     Page { nom: "Général", groupe: "", src: &[Src::Par(5)] },
     Page { nom: "Imprimante 3D", groupe: "", src: &[Src::ParF("Imprimante 3D", &[F::PrinterOn, F::PrinterIp, F::PrinterApp])] },
+    Page { nom: "Fond d'écran animé", groupe: "Bureau", src: &[Src::Fond] },
 ];
 
 /// N° de la page « Imprimante 3D » (bouton « Adresse… » de la page Imprimante).
@@ -143,6 +146,59 @@ fn lignes_ile(v: &mut Vec<L>, r: &R, tab: usize) {
         }
         v.push(l);
     }
+}
+
+/// Page « Fond d'écran animé » : interrupteur, source (fichier ou YouTube), état et mémoire.
+fn lignes_fond(v: &mut Vec<L>, r: &R) {
+    use crate::fond::Statut;
+    let f = &r.cfg.fond;
+    let a = |b: u16| Action::IleN(N_FOND, b);
+    let (statut, nom, ram) = crate::fond::infos();
+    let mut l = L::new(0, "Fond d'écran animé (vidéo derrière les icônes)");
+    l.toggle = Some((f.actif, a(0)));
+    v.push(l);
+    let mut l = L::new(0, "Source de la vidéo");
+    l.chips = vec![(a(1), "Fichier vidéo".into(), f.source == 0), (a(2), "Lien YouTube".into(), f.source == 1)];
+    v.push(l);
+    if f.source == 0 {
+        let mut l = L::new(0, "Fichier vidéo");
+        l.val = std::path::Path::new(&f.fichier).file_name().map(|n| n.to_string_lossy().to_string()).filter(|n| !n.is_empty()).unwrap_or_else(|| "(aucun)".into());
+        l.chips = vec![(a(3), "Choisir…".into(), false)];
+        v.push(l);
+    } else {
+        let mut l = L::new(0, "Lien YouTube");
+        l.val = if f.lien.trim().is_empty() { "(colle un lien)".into() } else { f.lien.clone() };
+        l.chips = vec![(a(4), "Modifier".into(), false)];
+        l.input = Some(InputFor::Fond);
+        v.push(l);
+    }
+    let (etat, note) = match &statut {
+        Statut::Arrete => ("Éteint", None),
+        Statut::Demarrage => ("Démarrage…", None),
+        Statut::Telechargement => ("Téléchargement de la vidéo…", None),
+        Statut::EnCours => ("En cours", None),
+        Statut::InstallYtdlp => ("Installation de yt-dlp…", None),
+        Statut::YtdlpAbsent => ("yt-dlp manquant", Some("yt-dlp (le petit programme qui télécharge les vidéos YouTube) n'est pas installé.".to_string())),
+        Statut::Echec(m) => ("Erreur", Some(m.clone())),
+    };
+    let mut l = L::new(0, "État");
+    l.val = etat.into();
+    if statut == Statut::YtdlpAbsent {
+        l.chips = vec![(a(5), "Installer yt-dlp (≈18 Mo, depuis GitHub officiel)".into(), true)];
+    }
+    v.push(l);
+    if let Some(m) = note {
+        v.push(L::new(2, m));
+    }
+    if !nom.is_empty() {
+        let mut l = L::new(0, "Vidéo en cours");
+        l.val = nom;
+        v.push(l);
+    }
+    let mut l = L::new(0, "Mémoire utilisée par le fond");
+    l.val = ram;
+    v.push(l);
+    v.push(L::new(2, "Le fond animé est un petit programme à part (JarvisFond) : il ne prend rien quand il est éteint, se met en pause tout seul pendant un jeu, un plein écran, un écran verrouillé ou le mode économie d'énergie, et continue quand l'IA est coupée."));
 }
 
 /// Une ligne de settings.rs (n° `idx` dans `settings::spec(page)`).
@@ -247,6 +303,7 @@ pub fn construire(r: &R, page: usize) -> Vec<L> {
                     v.push(l);
                 }
             }
+            Src::Fond => lignes_fond(&mut v, r),
             Src::Sections => {
                 titre(&mut v, "Sections de la colonne (montrer, ranger)");
                 let c = r.c();
@@ -262,6 +319,38 @@ pub fn construire(r: &R, page: usize) -> Vec<L> {
                 }
             }
         }
+    }
+    v
+}
+
+/// Minuscules et sans accents, pour comparer « Météo » et « meteo ».
+fn norm(t: &str) -> String {
+    crate::pouvoirs::sans_accents(&t.to_lowercase())
+}
+
+/// Réglages de toutes les pages dont le libellé, la section ou le nom de la page contient `q`,
+/// rangés sous le nom de leur page.
+fn chercher(r: &R, q: &str) -> Vec<L> {
+    let q = norm(q.trim());
+    let mut v = Vec::new();
+    for (pi, pg) in PAGES.iter().enumerate() {
+        let nom_page = norm(pg.nom);
+        let mut section = String::new();
+        let mut trouves: Vec<L> = Vec::new();
+        for l in construire(r, pi) {
+            match l.kind {
+                1 => section = norm(&l.label),
+                0 if norm(&l.label).contains(&q) || section.contains(&q) || nom_page.contains(&q) => trouves.push(l),
+                _ => {}
+            }
+        }
+        if !trouves.is_empty() {
+            titre(&mut v, pg.nom);
+            v.extend(trouves);
+        }
+    }
+    if v.is_empty() {
+        v.push(L::new(2, format!("Aucun réglage ne correspond à « {} ».", q)));
     }
     v
 }
@@ -295,9 +384,13 @@ pub fn page(c: &mut Ctx, r: &R, w: f32, h: f32) {
     let x0 = nx + nw + 24.0;
     let x1 = w - SIDE;
     let cw = x1 - x0;
-    let lignes = construire(r, p);
+    // ---- barre de recherche : filtre les réglages de toutes les pages pendant la frappe ----
+    let cherche = r.st.typing && r.st.input_for == InputFor::ParamSearch;
+    let ph = if r.ui.reg_search.is_empty() || cherche { "Chercher un réglage…".to_string() } else { r.ui.reg_search.clone() };
+    crate::island_big::field(c, r, x0 - 6.0, 0.0, cw + 12.0, InputFor::ParamSearch, &ph);
+    let lignes = if r.ui.reg_search.trim().is_empty() { construire(r, p) } else { chercher(r, &r.ui.reg_search) };
     let bas = h - 30.0;
-    let mut y = 2.0;
+    let mut y = 42.0;
     let mut restants = false;
     for l in lignes.iter().skip(r.st.scroll) {
         match l.kind {

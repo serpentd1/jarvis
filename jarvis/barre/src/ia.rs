@@ -489,6 +489,9 @@ fn lancer_ollama(url: &str) -> bool {
     if repond(&test) {
         return true;
     }
+    if coupee() {
+        return false;
+    }
     let appli = PathBuf::from(std::env::var("LOCALAPPDATA").unwrap_or_default()).join("Programs").join("Ollama").join("ollama app.exe");
     if !appli.is_file() {
         return false;
@@ -522,6 +525,36 @@ fn lancer_lmstudio(url: &str) -> bool {
 /// « Tout éteindre » : si le serveur de LM Studio tourne, on décharge ses modèles (plusieurs Go de mémoire)
 /// et on l'arrête. Rien à faire s'il ne tourne pas (sinon `lms` le réveillerait). Jusqu'à ~8 s.
 pub fn arreter_lmstudio() {
+    arreter_lmstudio_ex(true);
+}
+
+/// Oublie ce que la barre retient de l'IA (modèles trouvés, services « hors ligne », dernier service).
+pub fn liberer_caches() {
+    avec(|e| {
+        e.modeles.clear();
+        e.hors_ligne.clear();
+        e.actif = None;
+    });
+}
+
+/// « Couper l'IA » : décharge les modèles d'Ollama (GET /api/ps puis keep_alive 0). Rien si Ollama ne répond pas.
+pub fn decharger_ollama() {
+    let url = liste().iter().find(|f| f.genre == Genre::Ollama).map(|f| adresse(&f.url)).unwrap_or_else(|| "http://127.0.0.1:11434".into());
+    if !(url.contains("127.0.0.1") || url.contains("localhost")) {
+        return;
+    }
+    let ag = ureq::AgentBuilder::new().timeout_connect(Duration::from_millis(500)).timeout(Duration::from_secs(10)).build();
+    let Ok(r) = ag.get(&format!("{url}/api/ps")).call() else { return };
+    let Ok(v) = r.into_json::<Value>() else { return };
+    for m in v["models"].as_array().into_iter().flatten() {
+        let Some(nom) = m["name"].as_str().or_else(|| m["model"].as_str()) else { continue };
+        sys::log(&format!("ia : je décharge le modèle Ollama {nom}"));
+        let _ = ag.post(&format!("{url}/api/generate")).send_json(serde_json::json!({"model": nom, "keep_alive": 0}));
+    }
+}
+
+/// `serveur` : arrêter aussi le serveur de LM Studio (sinon on décharge seulement ses modèles).
+pub fn arreter_lmstudio_ex(serveur: bool) {
     let port = liste().iter().find(|f| f.nom == "LM Studio").map(|f| adresse(&f.url)).and_then(|u| {
         u.rsplit(':').next().and_then(|p| p.split('/').next()).and_then(|p| p.parse::<u16>().ok())
     });
@@ -536,7 +569,8 @@ pub fn arreter_lmstudio() {
         return;
     }
     sys::log("ia : j'arrête LM Studio (modèles déchargés)");
-    for args in [&["unload", "--all"][..], &["server", "stop"][..]] {
+    let etapes: &[&[&str]] = if serveur { &[&["unload", "--all"], &["server", "stop"]] } else { &[&["unload", "--all"]] };
+    for args in etapes.iter().copied() {
         if let Ok(mut c) = Command::new(&exe).args(args).creation_flags(SANS_FENETRE).spawn() {
             let debut = Instant::now();
             while debut.elapsed() < Duration::from_secs(4) {
@@ -565,6 +599,9 @@ fn sans_local() -> bool {
 
 /// Tente de lancer le service s'il est sur ce PC. `true` = il répond maintenant.
 fn lancer(f: &Fournisseur) -> bool {
+    if coupee() {
+        return false;
+    }
     let url = adresse(&f.url);
     if !(url.contains("127.0.0.1") || url.contains("localhost")) {
         return false;
@@ -1430,6 +1467,9 @@ fn tester(genre: Genre, base: &str, cle: &str) -> Result<String, u16> {
 /// Ajoute un service à partir d'une clé d'API (appelée dans un thread : elle attend le réseau).
 /// `adresse` : pour une clé d'un service inconnu. Renvoie le message à afficher.
 pub fn ajouter_cle(cle: &str, adresse: &str) -> Result<String, String> {
+    if coupee() {
+        return Err("L'IA est coupée : rallume-la (bouton IA de l'île) avant d'ajouter une clé.".into());
+    }
     let cle = nettoyer_cle(cle);
     if cle.is_empty() {
         return Err("Colle une clé d'API dans la case.".into());
@@ -1495,6 +1535,9 @@ pub fn ajouter_cle(cle: &str, adresse: &str) -> Result<String, String> {
 
 /// Cherche les IA locales qui tournent sur ce PC et ajoute celles qui manquent. Renvoie une phrase.
 pub fn chercher_locaux() -> String {
+    if coupee() {
+        return "L'IA est coupée : rallume-la avant de chercher les IA du PC.".into();
+    }
     let sondes: [(&str, &str, Genre, &str); 6] = [
         ("LM Studio", "http://127.0.0.1:1234/v1", Genre::OpenAi, "/models"),
         ("Jan", "http://127.0.0.1:1337/v1", Genre::OpenAi, "/models"),

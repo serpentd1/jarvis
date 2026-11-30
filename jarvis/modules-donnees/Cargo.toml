@@ -1,0 +1,21 @@
+[package]
+name = "jarvis-modules-donnees"
+version = "0.1.0"
+edition = "2024"
+description = "Lot de modules Jarvis portes en Rust : donnees (voir ../registre/PORTAGE.md)"
+
+[dependencies]
+jarvis-registre = { path = "../registre" }
+serde_json = { version = "1", features = ["preserve_order"] }
+regex-lite = "0.1"
+# config.toml en lecture (l'ecriture garde les commentaires : ligne par ligne, comme core/config.py)
+toml = { version = "0.8", default-features = false, features = ["parse", "display"] }
+# .pptx : ZIP ecrit a la main (deflate + CRC32), XML OOXML ecrit a la main
+miniz_oxide = "0.8"
+crc32fast = "1"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_System_Registry",
+] }

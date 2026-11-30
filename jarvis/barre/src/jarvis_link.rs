@@ -17,6 +17,9 @@ fn agent(secs: u64) -> ureq::Agent {
 
 /// GET /etat de Jarvis : (état, micro) s'il répond.
 pub fn status() -> Option<(String, bool)> {
+    if crate::ia::coupee() {
+        return None;
+    }
     let v: Value = agent(3).get(&format!("{BASE}/etat")).call().ok()?.into_json().ok()?;
     if v["ok"].as_bool() == Some(false) {
         return None;
@@ -25,6 +28,14 @@ pub fn status() -> Option<(String, bool)> {
 }
 
 pub fn post(path: &str, body: Value, secs: u64) -> Result<Value, String> {
+    // IA coupée : aucune requête vers Jarvis (sauf pour l'éteindre)
+    if crate::ia::coupee() && path != "/quitter" {
+        return Err("L'IA est coupée (bouton IA de l'île).".to_string());
+    }
+    post_brut(path, body, secs)
+}
+
+fn post_brut(path: &str, body: Value, secs: u64) -> Result<Value, String> {
     agent(secs)
         .post(&format!("{BASE}{path}"))
         .send_json(body)
@@ -61,7 +72,7 @@ pub fn spawn(out: Out, autostart: bool, manual: String) {
         let mut first = true;
         loop {
             let st = status();
-            if first && st.is_none() && autostart {
+            if first && st.is_none() && autostart && !crate::ia::coupee() {
                 launch(&manual);
             }
             first = false;
@@ -117,6 +128,9 @@ fn evenement_voix(allumer: bool) -> bool {
 
 /// « Allumer la voix » : Jarvis.exe la relance s'il attend, sinon on lance Jarvis.exe.
 pub fn allumer_voix(manual: &str) {
+    if crate::ia::coupee() {
+        return;
+    }
     if !evenement_voix(true) {
         launch(manual);
     }
@@ -125,6 +139,10 @@ pub fn allumer_voix(manual: &str) {
 pub fn launch(manual: &str) {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if crate::ia::coupee() {
+        crate::sys::log("IA coupée : je ne lance pas Jarvis.exe");
+        return;
+    }
     // Jarvis.exe est déjà là (voix coupée ou en train de démarrer) : c'est lui qui s'en occupe
     if evenement_voix(false) {
         crate::sys::log("Jarvis.exe tourne déjà : je ne le relance pas");
@@ -155,6 +173,168 @@ pub fn restart(manual: String) {
             }
         }
         // voix coupée : Jarvis.exe attend, on la rallume
+        allumer_voix(&manual);
+    });
+}
+
+// ───────────────────────── « Couper l'IA » / « Allumer l'IA » ─────────────────────────
+
+/// Fichier %APPDATA%\Jarvis\ia-coupee : lu par Jarvis.exe (il ne lance pas le moteur quand l'IA est coupée).
+fn marqueur() -> Option<PathBuf> {
+    crate::config::dir().parent().map(|d| d.join("ia-coupee"))
+}
+
+pub fn ecrire_marqueur(coupee: bool) {
+    let Some(f) = marqueur() else { return };
+    if coupee {
+        let _ = std::fs::write(f, "IA coupée depuis l'île de Jarvis : seul JarvisBarre.exe tourne.");
+    } else {
+        let _ = std::fs::remove_file(f);
+    }
+}
+
+struct Proc {
+    pid: u32,
+    parent: u32,
+    nom: String,
+}
+
+fn processus() -> Vec<Proc> {
+    use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
+    use windows_sys::Win32::System::Diagnostics::ToolHelp::{CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS};
+    let mut v = Vec::new();
+    unsafe {
+        let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snap == INVALID_HANDLE_VALUE {
+            return v;
+        }
+        let mut e: PROCESSENTRY32W = std::mem::zeroed();
+        e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut ok = Process32FirstW(snap, &mut e);
+        while ok != 0 {
+            let n = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
+            v.push(Proc { pid: e.th32ProcessID, parent: e.th32ParentProcessID, nom: String::from_utf16_lossy(&e.szExeFile[..n]) });
+            ok = Process32NextW(snap, &mut e);
+        }
+        CloseHandle(snap);
+    }
+    v
+}
+
+fn tuer(pid: u32) {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_TERMINATE, TerminateProcess};
+    unsafe {
+        let h = OpenProcess(PROCESS_TERMINATE, 0, pid);
+        if !h.is_null() {
+            TerminateProcess(h, 1);
+            CloseHandle(h);
+        }
+    }
+}
+
+fn chemin_exe(pid: u32) -> Option<PathBuf> {
+    use windows_sys::Win32::Foundation::CloseHandle;
+    use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
+    unsafe {
+        let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        if h.is_null() {
+            return None;
+        }
+        let mut buf = [0u16; 1024];
+        let mut n = buf.len() as u32;
+        let ok = QueryFullProcessImageNameW(h, 0, buf.as_mut_ptr(), &mut n);
+        CloseHandle(h);
+        (ok != 0).then(|| PathBuf::from(String::from_utf16_lossy(&buf[..n as usize])))
+    }
+}
+
+/// Jarvis.exe (celui de ce dossier) et son moteur Python (fils de Jarvis.exe) : leurs PID, le moteur d'abord.
+fn processus_jarvis(manual: &str) -> Vec<u32> {
+    let dossier = find_exe(manual).and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    let tous = processus();
+    let lanceurs: Vec<u32> = tous
+        .iter()
+        .filter(|p| p.nom.eq_ignore_ascii_case("Jarvis.exe"))
+        .filter(|p| match (&dossier, chemin_exe(p.pid)) {
+            (Some(d), Some(c)) => c.parent().is_some_and(|x| x.to_string_lossy().eq_ignore_ascii_case(&d.to_string_lossy())),
+            _ => true,
+        })
+        .map(|p| p.pid)
+        .collect();
+    let mut v: Vec<u32> = tous
+        .iter()
+        .filter(|p| lanceurs.contains(&p.parent) && (p.nom.eq_ignore_ascii_case("python.exe") || p.nom.eq_ignore_ascii_case("pythonw.exe")))
+        .map(|p| p.pid)
+        .collect();
+    v.extend(lanceurs);
+    v
+}
+
+/// L'Ollama lancé par Jarvis (core/ollama.py note son PID) : on le tue, avec ses fils, si le PID est bien un Ollama.
+fn arreter_ollama_de_jarvis() {
+    let Some(f) = crate::config::dir().parent().map(|d| d.join("ollama-lance-par-jarvis.json")) else { return };
+    let Some(pid) = std::fs::read_to_string(&f).ok().and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["pid"].as_u64()) else { return };
+    let tous = processus();
+    if tous.iter().any(|p| p.pid == pid as u32 && p.nom.to_lowercase().starts_with("ollama")) {
+        let mut a_tuer = vec![pid as u32];
+        let mut i = 0;
+        while i < a_tuer.len() {
+            let pere = a_tuer[i];
+            let fils: Vec<u32> = tous.iter().filter(|p| p.parent == pere && !a_tuer.contains(&p.pid)).map(|p| p.pid).collect();
+            a_tuer.extend(fils);
+            i += 1;
+        }
+        crate::sys::log(&format!("IA coupée : j'arrête Ollama (lancé par Jarvis, PID {pid})"));
+        for p in a_tuer {
+            tuer(p);
+        }
+    }
+    let _ = std::fs::remove_file(f);
+}
+
+/// Une coupure est en cours (on attend qu'elle finisse avant de rallumer).
+static COUPURE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// « Couper l'IA » (dans un fil) : le moteur Python et Jarvis.exe s'arrêtent, puis LM Studio et Ollama sont déchargés.
+/// `ia::regler_coupee(true)` doit déjà être fait.
+pub fn couper_ia(manual: String, stop_lmstudio: bool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    ecrire_marqueur(true);
+    COUPURE.store(true, SeqCst);
+    let _ = std::thread::Builder::new().name("couper-ia".into()).spawn(move || {
+        let _ = post_brut("/couper-voix", json!({}), 3);
+        // le moteur sort avec le code 4 et Jarvis.exe le suit ; filet de sécurité après ~3 s
+        for _ in 0..12 {
+            if processus_jarvis(&manual).is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        if crate::ia::coupee() {
+            for pid in processus_jarvis(&manual) {
+                crate::sys::log(&format!("IA coupée : je termine le processus {pid} de Jarvis"));
+                tuer(pid);
+            }
+            crate::ia::arreter_lmstudio_ex(stop_lmstudio);
+            crate::ia::decharger_ollama();
+            arreter_ollama_de_jarvis();
+        }
+        COUPURE.store(false, SeqCst);
+    });
+}
+
+/// « Allumer l'IA » (dans un fil) : après la fin d'une coupure éventuelle, on relance Jarvis.exe.
+/// `ia::regler_coupee(false)` doit déjà être fait.
+pub fn rallumer_ia(manual: String) {
+    ecrire_marqueur(false);
+    let _ = std::thread::Builder::new().name("allumer-ia".into()).spawn(move || {
+        for _ in 0..100 {
+            if !COUPURE.load(std::sync::atomic::Ordering::SeqCst) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
         allumer_voix(&manual);
     });
 }

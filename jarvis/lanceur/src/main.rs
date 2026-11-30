@@ -3,10 +3,17 @@
 //! - une seule instance à la fois ;
 //! - relance le moteur s'il plante (mais abandonne s'il plante en boucle) ;
 //! - « Redémarrer Jarvis » (code 3) le relance tout de suite, « Quitter » (code 0) arrête tout ;
-//! - « Couper la voix » (code 4) : le moteur s'arrête mais la barre reste ; Jarvis.exe attend alors,
-//!   presque sans mémoire, que la barre redemande la voix (événement « Local\Jarvis-voix ») ;
+//! - « Couper l'IA » (code 4) : le moteur s'arrête, la barre reste, et Jarvis.exe se termine aussi ;
+//!   « Allumer l'IA » : la barre relance Jarvis.exe. Fichier %APPDATA%\Jarvis\ia-coupee = IA coupée,
+//!   pas de moteur (au démarrage de Windows : seulement la barre) ;
 //! - « Allumer la voix au démarrage du PC » décoché (fichier %APPDATA%\Jarvis\sans-voix-au-demarrage) :
 //!   au démarrage de Windows, seulement la barre ;
+//! - le moteur est JarvisVoix.exe (voix, API 127.0.0.1:47801, registre d'outils Rust). Il lance lui-meme, a la
+//!   demande, le Python de secours (`main.py --modules`) dans son propre job : tuer Jarvis.exe (job) emporte
+//!   JarvisVoix, dont le job emporte Python. JarvisVoix sort avec les memes codes que l'ancien moteur (0, 3, 4) ;
+//!   il est relance s'il plante. Cherche a cote de Jarvis.exe, puis dans voix\target\release\.
+//!   Secours : l'argument `--voix-python` (ou le fichier %APPDATA%\Jarvis\voix-python, ou JarvisVoix.exe absent)
+//!   lance l'ancien moteur vocal tout en Python ;
 //! - si on tue Jarvis.exe, le moteur s'arrête aussi (objet « job » de Windows),
 //!   sans emporter les programmes que Jarvis a lancés (Givre, Discord…).
 
@@ -91,11 +98,47 @@ fn attendre_voix(evenement: HANDLE) -> bool {
     }
 }
 
+/// JarvisVoix.exe (la voix en Rust) : à côté de Jarvis.exe, sinon dans voix\target\release\.
+fn voix_exe(dossier: &std::path::Path) -> Option<PathBuf> {
+    [dossier.join("JarvisVoix.exe"), dossier.join("voix").join("target").join("release").join("JarvisVoix.exe")]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+/// Ancien moteur vocal tout en Python : argument `--voix-python` ou fichier %APPDATA%\Jarvis\voix-python.
+fn voix_python_demandee() -> bool {
+    std::env::args().any(|a| a == "--voix-python")
+        || std::env::var("APPDATA").is_ok_and(|a| PathBuf::from(a).join("Jarvis").join("voix-python").is_file())
+}
+
+fn lancer_voix(exe: &std::path::Path, dossier: &std::path::Path, job: Option<HANDLE>) -> Option<std::process::Child> {
+    let enfant = Command::new(exe)
+        .arg("--dossier")
+        .arg(dossier)
+        .arg("--lanceur")
+        .arg(std::process::id().to_string())
+        .current_dir(dossier)
+        .creation_flags(SANS_FENETRE)
+        .spawn()
+        .ok()?;
+    if let Some(job) = job {
+        unsafe {
+            AssignProcessToJobObject(job, enfant.as_raw_handle() as HANDLE);
+        }
+    }
+    Some(enfant)
+}
+
 /// Démarrage de Windows sans la voix : demandé par la barre (réglage « Allumer la voix au démarrage du PC »).
 fn demarrer_sans_voix() -> bool {
     let depuis_windows = std::env::args().any(|a| a == "--demarrage") || unsafe { GetTickCount64() } < 4 * 60 * 1000;
     let fichier = std::env::var("APPDATA").map(|a| PathBuf::from(a).join("Jarvis").join("sans-voix-au-demarrage"));
     depuis_windows && fichier.is_ok_and(|f| f.is_file())
+}
+
+/// L'IA est coupée : fichier %APPDATA%\Jarvis\ia-coupee, écrit par la barre.
+fn ia_coupee() -> bool {
+    std::env::var("APPDATA").is_ok_and(|a| PathBuf::from(a).join("Jarvis").join("ia-coupee").is_file())
 }
 
 fn creer_job() -> Option<HANDLE> {
@@ -129,6 +172,15 @@ fn main() {
         .ok()
         .and_then(|p| p.parent().map(|d| d.to_path_buf()))
         .unwrap_or_else(|| PathBuf::from("."));
+    // IA coupée (fichier écrit par la barre) : pas de moteur ; au démarrage de Windows seulement la barre
+    if ia_coupee() {
+        if barre_vivante() {
+            ouvrir_grande_ile();
+        } else if let Some(b) = barre_exe(&dossier) {
+            let _ = Command::new(&b).current_dir(b.parent().unwrap_or(&dossier)).creation_flags(SANS_FENETRE).spawn();
+        }
+        return;
+    }
     // On lance directement le vrai python.exe (celui indiqué par .venv\pyvenv.cfg), sans fenêtre, en lui
     // désignant l'environnement de Jarvis (__PYVENV_LAUNCHER__). Pas de pythonw.exe ni de « trampoline » :
     // certains antivirus (F-Secure DeepGuard…) les suppriment ou les bloquent.
@@ -145,7 +197,12 @@ fn main() {
     ];
     let choix = interpretes.into_iter().flatten().find(|(p, _)| p.is_file());
     let script = dossier.join("main.py");
-    let Some((python, direct)) = choix.filter(|_| script.is_file()) else {
+    // JarvisVoix.exe est le moteur : sans Python, il tourne quand même (seul le secours Python manquera)
+    let voix_rust = if voix_python_demandee() { None } else { voix_exe(&dossier) };
+    let (python, direct) = match choix.filter(|_| script.is_file()) {
+        Some(x) => x,
+        None if voix_rust.is_some() => (PathBuf::new(), false),
+        None => {
         alerte(
             "Jarvis ne trouve pas Python à côté de Jarvis.exe.\n\n\
              - Si Jarvis n'est pas encore installé : lance « Installer-Jarvis ».\n\
@@ -153,6 +210,7 @@ fn main() {
              ajoute une exception pour le dossier de Jarvis, puis relance l'installeur.",
         );
         return;
+        }
     };
     let job = creer_job();
     // la barre fait « SetEvent » sur cet événement pour rallumer la voix
@@ -170,45 +228,61 @@ fn main() {
     }
     let mut plantages: Vec<Instant> = Vec::new();
     loop {
-        let mut commande = Command::new(&python);
-        commande
-            .arg(&script)
-            .arg("--service")
-            .arg("--lanceur")
-            .arg(std::process::id().to_string())
-            .current_dir(&dossier)
-            .creation_flags(SANS_FENETRE);
-        if direct {
-            commande.env("__PYVENV_LAUNCHER__", scripts.join("python.exe"));
-        }
-        let mut moteur = match commande.spawn() {
-            Ok(m) => m,
-            Err(e) => {
-                alerte(&format!("Impossible de démarrer Jarvis : {e}"));
-                return;
-            }
-        };
-        if let Some(job) = job {
-            unsafe {
-                AssignProcessToJobObject(job, moteur.as_raw_handle() as HANDLE);
-            }
-        }
-        match moteur.wait().ok().and_then(|s| s.code()) {
-            Some(0) => return,
-            Some(CODE_REDEMARRER) => continue,
-            Some(CODE_SANS_VOIX) => {
-                if evenement.is_null() || !attendre_voix(evenement) {
+        // Le moteur : JarvisVoix.exe (toute l'API 47801, la voix, le registre Rust ; il lance lui-meme le Python de
+        // secours a la demande, dans son propre job). Secours : l'ancien moteur tout en Python (--voix-python).
+        let mut moteur = if let Some(exe) = &voix_rust {
+            match lancer_voix(exe, &dossier, job) {
+                Some(m) => m,
+                None => {
+                    alerte("Impossible de démarrer JarvisVoix.exe.");
                     return;
                 }
-                plantages.clear();
-                continue;
             }
+        } else {
+            let mut commande = Command::new(&python);
+            commande
+                .arg(&script)
+                .arg("--service")
+                .arg("--lanceur")
+                .arg(std::process::id().to_string())
+                .current_dir(&dossier)
+                .creation_flags(SANS_FENETRE);
+            if direct {
+                commande.env("__PYVENV_LAUNCHER__", scripts.join("python.exe"));
+            }
+            let m = match commande.spawn() {
+                Ok(m) => m,
+                Err(e) => {
+                    alerte(&format!("Impossible de démarrer Jarvis : {e}"));
+                    return;
+                }
+            };
+            if let Some(job) = job {
+                unsafe {
+                    AssignProcessToJobObject(job, m.as_raw_handle() as HANDLE);
+                }
+            }
+            m
+        };
+        let code = loop {
+            match moteur.try_wait() {
+                Ok(Some(statut)) => break statut.code(),
+                Ok(None) => {}
+                Err(_) => break None,
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        };
+        match code {
+            Some(0) => return,
+            Some(CODE_REDEMARRER) => continue,
+            // IA coupée depuis l'île : on s'en va aussi, la barre relancera Jarvis.exe pour « Allumer l'IA »
+            Some(CODE_SANS_VOIX) => return,
             _ => {}
         }
         plantages.retain(|t| t.elapsed() < Duration::from_secs(120));
         plantages.push(Instant::now());
         if plantages.len() >= 4 {
-            alerte("Jarvis s'est arrêté plusieurs fois de suite.\n\nRegarde le journal : %APPDATA%\\Jarvis\\jarvis.log");
+            alerte("Jarvis s'est arrêté plusieurs fois de suite.\n\nRegarde le journal : %APPDATA%\\Jarvis\\jarvis-voix.log");
             return;
         }
         std::thread::sleep(Duration::from_secs(3));

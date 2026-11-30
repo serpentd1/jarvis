@@ -39,6 +39,7 @@ const ID_BUREAU: i32 = 4;
 const ID_LMSTUDIO: i32 = 5;
 const ID_LANCER: i32 = 6;
 const ID_EXTENSION: i32 = 7;
+const ID_SECOURS: i32 = 12;
 
 static FENETRE: AtomicIsize = AtomicIsize::new(0);
 static EN_COURS: AtomicBool = AtomicBool::new(false);
@@ -89,6 +90,7 @@ fn main() {
     options.raccourcis = !a("--sans-raccourcis");
     options.auto = a("--auto");
     options.relancer = a("--relancer");
+    options.secours = a("--voix-python");
     // mise à jour d'un PC qui utilise une clé NVIDIA : pas de modèle local à télécharger
     options.lmstudio = !a("--sans-ia-locale");
     *OPTIONS.lock().unwrap() = Some(options);
@@ -171,23 +173,24 @@ unsafe fn construire(h: HWND, instance: *mut core::ffi::c_void, s: &dyn Fn(i32) 
     ajouter("STATIC",
         "Assistant vocal 100 % local et gratuit (« Hey Jarvis ») + sa barre en haut de l'écran.\n\
          Tout s'installe dans ton dossier utilisateur, sans droits administrateur. Il faut Internet \
-         et environ 8 Go d'espace (modèles de voix et d'IA).",
+         et environ 4 Go d'espace (voix, transcription et modèle d'IA).",
         0, 24, 56, 580, 60, 101, false);
     let cases = [
         (ID_DEMARRAGE, "Démarrer Jarvis avec Windows"),
         (ID_BUREAU, "Créer un raccourci sur le Bureau"),
         (ID_LMSTUDIO, "IA sur ce PC (LM Studio + modèle de ton profil). Décoche si tu as une clé NVIDIA"),
+        (ID_SECOURS, "Mode vocal Python (secours, lourd : ≈ 1,5 Go de plus, CUDA et Whisper). Décoché = voix rapide intégrée"),
     ];
     for (i, (id, texte)) in cases.iter().enumerate() {
         let c = ajouter("BUTTON", texte, (BS_AUTOCHECKBOX | WS_TABSTOP as i32) as u32, 24, 124 + i as i32 * 26, 580, 24, *id, false);
-        SendMessageW(c, BM_SETCHECK, BST_CHECKED as usize, 0);
+        if *id != ID_SECOURS { SendMessageW(c, BM_SETCHECK, BST_CHECKED as usize, 0); }
     }
-    let barre = ajouter("msctls_progress32", "", 0, 24, 212, 580, 18, 9, false);
+    let barre = ajouter("msctls_progress32", "", 0, 24, 238, 580, 18, 9, false);
     SendMessageW(barre, PBM_SETRANGE32, 0, 1000);
-    ajouter("STATIC", "Prêt à installer.", 0, 24, 236, 580, 22, 10, false);
+    ajouter("STATIC", "Prêt à installer.", 0, 24, 262, 580, 22, 10, false);
     ajouter("EDIT", "",
         (WS_BORDER | WS_VSCROLL) | (ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL) as u32,
-        24, 262, 580, 200, 8, false);
+        24, 288, 580, 176, 8, false);
     ajouter("BUTTON", "Installer", (BS_DEFPUSHBUTTON | WS_TABSTOP as i32) as u32, 384, 476, 106, 32, ID_INSTALLER, false);
     ajouter("BUTTON", "Fermer", (BS_PUSHBUTTON | WS_TABSTOP as i32) as u32, 498, 476, 106, 32, ID_FERMER, false);
     ajouter("BUTTON", "Lancer Jarvis", (BS_PUSHBUTTON | WS_TABSTOP as i32) as u32, 24, 476, 120, 32, ID_LANCER, false);
@@ -204,8 +207,9 @@ fn demarrer_installation() {
     options.demarrage = coche(ID_DEMARRAGE) && options.raccourcis;
     options.bureau = coche(ID_BUREAU) && options.raccourcis;
     options.lmstudio = coche(ID_LMSTUDIO) && options.lmstudio;
+    options.secours = options.secours || coche(ID_SECOURS);
     unsafe {
-        for id in [ID_INSTALLER, ID_DEMARRAGE, ID_BUREAU, ID_LMSTUDIO] {
+        for id in [ID_INSTALLER, ID_DEMARRAGE, ID_BUREAU, ID_LMSTUDIO, ID_SECOURS] {
             EnableWindow(controle(id), 0);
         }
     }

@@ -242,7 +242,7 @@ class Cerveau:
         return Reponse(" ".join(dites), False, "" if sur_phrase else None)   # coupé en route : on garde ce qui est dit
 
     # ── registre pour le cerveau Rust (routes /cerveau/… de serveur.py) ──
-    def avant(self, texte: str) -> dict:
+    def avant(self, texte: str, avec_priorite: bool = False) -> dict:
         """Ce qui passe avant l'IA : une révision en cours, « oublie tout », un raccourci instantané."""
         n = normaliser(texte)
         for intercepteur in self.reg.intercepteurs:
@@ -259,7 +259,8 @@ class Cerveau:
                     continue
                 appels = regle.fonction(m, texte)
                 if appels:
-                    return {"appels": [[nom, args] for nom, args in appels]}
+                    d = {"appels": [[nom, args] for nom, args in appels]}
+                    return {**d, "priorite": regle.priorite} if avec_priorite else d
         return {}
 
     def _resultat(self, r) -> dict:

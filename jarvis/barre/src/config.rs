@@ -211,6 +211,17 @@ pub struct PrinterCfg {
     pub v14: bool,
 }
 
+/// Fond d'écran animé (vidéo derrière les icônes, par JarvisFond.exe, voir fond.rs).
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct FondCfg {
+    pub actif: bool,
+    /// 0 = fichier vidéo, 1 = lien YouTube.
+    pub source: u8,
+    pub fichier: String,
+    pub lien: String,
+}
+
 impl Default for PrinterCfg {
     fn default() -> Self {
         Self {
@@ -803,6 +814,7 @@ pub struct Config {
     pub music: bool,
     pub discord: DiscordCfg,
     pub printer: PrinterCfg,
+    pub fond: FondCfg,
     pub pronote: PronoteCfg,
     pub ile: IleCfg,
     #[serde(skip)]
@@ -887,6 +899,7 @@ impl Default for Config {
             music: true,
             discord: DiscordCfg::default(),
             printer: PrinterCfg::default(),
+            fond: FondCfg::default(),
             pronote: PronoteCfg::default(),
             ile: IleCfg::default(),
             draft: Draft { dur: "60".into(), ..Default::default() },

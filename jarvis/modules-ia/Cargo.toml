@@ -1,0 +1,40 @@
+[package]
+name = "jarvis-modules-ia"
+version = "0.1.0"
+edition = "2024"
+description = "Lot de modules Jarvis portes en Rust : ia (voir ../registre/PORTAGE.md)"
+
+[dependencies]
+jarvis-registre = { path = "../registre" }
+serde_json = { version = "1", features = ["preserve_order"] }
+regex-lite = "0.1"
+# Internet (recherche, pages web, Ollama de secours) : HTTP(S) synchrone, meme crate que la barre
+ureq = { version = "2", features = ["json"] }
+base64 = "0.22"
+# Capture d'ecran : encodage PNG (le redimensionnement est fait a la main)
+png = "0.17"
+# Obscura : lecture de l'archive .zip (deflate brut)
+miniz_oxide = "0.8"
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Threading",
+    "Win32_System_Time",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# OCR : Windows.Media.Ocr directement (plus de PowerShell)
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_System_WinRT",
+] }
+
+[dev-dependencies]
+tiny_http = "0.12"

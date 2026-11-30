@@ -12,6 +12,7 @@ mod cerveau;
 mod config;
 mod data;
 mod extra;
+mod fond;
 mod gfx;
 mod ia;
 mod ile_settings;
@@ -369,6 +370,7 @@ impl App {
     /// moins d'outils), 2 coupée (plus aucune question à une IA).
     fn ia_niveau(&mut self, n: usize) {
         let n = n.min(2);
+        let avant = self.cfg.ile.ia_niveau;
         if self.cfg.ia_mode != 2 {
             self.cfg.ia_mode_fort = self.cfg.ia_mode;
         }
@@ -379,10 +381,20 @@ impl App {
             _ => {}
         }
         ia::regler_coupee(n == 2);
+        if n == 2 && avant != 2 {
+            // plus aucune requête vers une IA : on libère ce que la barre garde, puis Jarvis.exe, Python, LM Studio, Ollama s'arrêtent
+            cerveau::oublier();
+            ia::liberer_caches();
+            self.jd = jarvis_data::JData::default();
+            self.chat.error.clear();
+            jarvis_link::couper_ia(self.cfg.ile.jarvis_path.clone(), self.cfg.stop_lmstudio);
+        } else if n != 2 && avant == 2 {
+            jarvis_link::rallumer_ia(self.cfg.ile.jarvis_path.clone());
+        }
         self.status = match n {
             0 => "IA complète : la grosse IA, avec tous ses outils.".into(),
             1 => "IA semi : la petite IA, plus légère, avec moins d'outils.".into(),
-            _ => "IA coupée : Jarvis ne fait plus que les commandes simples.".into(),
+            _ => "IA coupée : seule la barre reste en mémoire (Jarvis, Python, LM Studio et Ollama sont arrêtés).".into(),
         };
         self.bruit(sys::Son::Clic);
         self.ia_change(false);
@@ -625,15 +637,15 @@ impl App {
 
     /// Coupe la voix (le Python de Jarvis : « Hey Jarvis », Whisper, la voix) ou la rallume. La barre reste.
     fn voix_basculer(&mut self) {
-        if self.jarvis.online() {
-            self.ui.msg = "Je coupe la voix : sa mémoire est libérée. La barre et l'IA écrite restent.".into();
-            self.bruit(sys::Son::Eteint);
-            jarvis_link::fire("/couper-voix", serde_json::json!({}));
-        } else {
-            self.ui.msg = "J'allume la voix (une dizaine de secondes)…".into();
+        if ia::coupee() {
+            self.ui.msg = "J'allume l'IA (une dizaine de secondes)…".into();
+            let n = if self.cfg.ia_mode == 2 { 1 } else { 0 };
+            self.ia_niveau(n);
             self.bruit(sys::Son::Allume);
-            let chemin = self.cfg.ile.jarvis_path.clone();
-            std::thread::spawn(move || jarvis_link::allumer_voix(&chemin));
+        } else {
+            self.ui.msg = "Je coupe l'IA : il ne reste que la barre en mémoire.".into();
+            self.ia_niveau(2);
+            self.bruit(sys::Son::Eteint);
         }
     }
 
@@ -1457,7 +1469,7 @@ impl App {
         let mut c = POINT { x: 0, y: 0 };
         unsafe { GetCursorPos(&mut c) };
         let (sw, _) = sys::screen_size();
-        let info = (st.view == island::View::JSettings && reglages::besoin_info(self.ui.reg_page)).then(|| self.settings_info());
+        let info = (st.view == island::View::JSettings && (reglages::besoin_info(self.ui.reg_page) || !self.ui.reg_search.is_empty())).then(|| self.settings_info());
         let r = island_draw::R {
             cfg: &self.cfg,
             fonts: self.ile_fonts.as_ref().map(|x| &x.1).unwrap_or(&self.fonts),
@@ -2268,6 +2280,10 @@ impl App {
         if q.is_empty() {
             return;
         }
+        if st.input_for == island::InputFor::ParamSearch {
+            // Entrée : on garde le filtre (déjà appliqué pendant la frappe) et on referme la saisie
+            return self.ile_end_typing();
+        }
         st.input.clear();
         let kind = st.input_for;
         if kind != island::InputFor::Chat {
@@ -2317,6 +2333,9 @@ impl App {
                 }
             }
             27 => {
+                if st.input_for == island::InputFor::ParamSearch {
+                    self.ui.reg_search.clear();
+                }
                 st.input.clear();
                 return self.ile_end_typing();
             }
@@ -2328,6 +2347,12 @@ impl App {
                 }
             }
             _ => {}
+        }
+        if let Some(st) = &mut self.ile {
+            if st.input_for == island::InputFor::ParamSearch {
+                self.ui.reg_search = st.input.clone();
+                st.scroll = 0;
+            }
         }
         self.ile_redessin();
     }
@@ -2845,6 +2870,15 @@ impl App {
                 self.cfg.pn_pin = q;
                 self.pn_login();
             }
+            island::InputFor::ParamSearch => self.ui.reg_search = q,
+            island::InputFor::Fond => {
+                self.cfg.fond.lien = q.trim().to_string();
+                self.cfg.fond.source = 1;
+                if self.cfg.fond.actif {
+                    fond::demarrer(&self.cfg.fond);
+                }
+                config::save(&self.cfg);
+            }
             island::InputFor::MemSearch => {
                 self.ui.mem_search = q;
                 self.mem_scroll_top();
@@ -3090,7 +3124,8 @@ impl App {
             Action::IleN(N_SECTION, v) => self.set_view(View::from(v), None),
             Action::IleN(N_INPUT, k) => {
                 let kind = InputFor::from(k);
-                self.start_typing(kind, String::new());
+                let debut = if kind == InputFor::ParamSearch { self.ui.reg_search.clone() } else { String::new() };
+                self.start_typing(kind, debut);
             }
             Action::IleN(N_TASK_TOGGLE, i) => {
                 if let Some(id) = self.task_id(i as usize) {
@@ -3285,6 +3320,11 @@ impl App {
                 self.cfg.pronote.pai.remis.clear();
                 self.pai_change();
             }
+            Action::IleN(N_MAJ, k) => {
+                // la vérification (réseau) se fait dans Jarvis, dans un fil à part : l'interface ne se fige pas
+                self.ui.msg = if k == 0 { "Recherche des mises à jour…".into() } else { "Téléchargement de la mise à jour…".into() };
+                self.jact("parametres", json!({"cle": if k == 0 { "maj_verifier" } else { "maj_installer" }}));
+            }
             Action::IleN(N_STARTUP, _) => {
                 let on = self.jd.get("parametres").and_then(|p| p["demarrage_windows"].as_bool()).unwrap_or(false);
                 self.jact("parametres", json!({"cle": "demarrage_windows", "valeur": !on}));
@@ -3325,6 +3365,41 @@ impl App {
                     x["valeur"] = new.clone();
                 }
                 self.jact("parametres", json!({"section": rg["section"], "cle": rg["cle"], "valeur": new}));
+            }
+            Action::IleN(N_FOND, k) => {
+                match k {
+                    0 => {
+                        self.cfg.fond.actif = !self.cfg.fond.actif;
+                        if self.cfg.fond.actif {
+                            fond::demarrer(&self.cfg.fond);
+                        } else {
+                            fond::arreter(false);
+                        }
+                    }
+                    1 | 2 => {
+                        self.cfg.fond.source = (k - 1) as u8;
+                        if self.cfg.fond.actif {
+                            fond::demarrer(&self.cfg.fond);
+                        }
+                    }
+                    3 => {
+                        if let Some(f) = fond::choisir_fichier() {
+                            self.cfg.fond.fichier = f;
+                            self.cfg.fond.source = 0;
+                            if self.cfg.fond.actif {
+                                fond::demarrer(&self.cfg.fond);
+                            }
+                        }
+                    }
+                    4 => {
+                        let v = self.cfg.fond.lien.clone();
+                        self.start_typing(InputFor::Fond, v);
+                    }
+                    // SEULEMENT sur clic : télécharge yt-dlp (GitHub officiel), puis relance le fond
+                    5 => fond::installer_ytdlp(self.cfg.fond.clone()),
+                    _ => {}
+                }
+                config::save(&self.cfg);
             }
             Action::IleN(N_POWER, k) => match k {
                 0 => self.voix_basculer(),
@@ -4230,7 +4305,7 @@ unsafe fn show_menu() {
     add(m, 24, "Journal de Jarvis", false, true);
     AppendMenuW(m, MF_SEPARATOR, 0, null());
     add(m, 4, "Lancer au démarrage de Windows", auto, true);
-    add(m, 28, if online { "Couper la voix (libère la mémoire)" } else { "Allumer la voix" }, false, true);
+    add(m, 28, if !ia::coupee() { "Couper l'IA (libère la mémoire)" } else { "Allumer l'IA" }, false, true);
     add(m, 10, "Redémarrer Jarvis", false, true);
     add(m, 9, "Quitter Jarvis", false, true);
     let mut pt = POINT { x: 0, y: 0 };
@@ -4546,6 +4621,10 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             with_app(|a| {
                 config::save(&a.cfg);
                 ARRETER_LMSTUDIO.store(a.cfg.stop_lmstudio, Ordering::Relaxed);
+                // « Quitter Jarvis » : le fond animé s'arrête aussi (rien ne reste en mémoire)
+                if a.cfg.fond.actif {
+                    fond::arreter(true);
+                }
                 tray(a.main, a.icon, NIM_DELETE, None);
                 for s in &a.slots {
                     DestroyWindow(s.hwnd);
@@ -4904,6 +4983,10 @@ unsafe fn run(ile: Option<bool>) {
     }
     ia::regler_mode(cfg.ia_mode, profil_en_service(&cfg).id);
     ia::regler_coupee(cfg.ile.ia_niveau == 2);
+    // IA coupée au dernier arrêt : Jarvis.exe (lancé par Windows) ne démarre pas le moteur
+    if !test {
+        jarvis_link::ecrire_marqueur(cfg.ile.ia_niveau == 2);
+    }
     cerveau::init(out.clone());
     api::spawn(out.clone(), api_port.clone());
     // téléphone Android : le port 47803 n'est ouvert que si un téléphone est déjà relié (ou pendant l'appairage)
@@ -4912,6 +4995,8 @@ unsafe fn run(ile: Option<bool>) {
     }
     // Jarvis : surveillance de son API ; lancé avec Givre (pas avec un profil de test)
     jarvis_link::spawn(out.clone(), cfg.ile.jarvis_autostart && !test, cfg.ile.jarvis_path.clone());
+    // fond d'écran animé : relancé s'il est activé (JarvisFond.exe, processus séparé)
+    fond::demarrer_si_actif(&cfg.fond);
     let app = App {
         main,
         cfg,

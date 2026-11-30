@@ -4,8 +4,8 @@ import threading
 
 import requests
 
-from core import config, demarrage, ollama, stt
-from core.tts import CATALOGUE
+from core import config, demarrage, mise_a_jour, ollama, stt_choix as stt
+from core.catalogue import CATALOGUE
 from . import Resultat, normaliser
 
 AUCUNE_IA = ("Aucune IA ne répond. Ouvre LM Studio, ou ajoute une clé gratuite : clic droit sur la barre, "
@@ -33,6 +33,9 @@ REGLAGES = [
     ("mise_a_jour", "auto", "booleen", "Mises à jour automatiques"),
 ]
 
+
+# Résultat de la dernière vérification de mise à jour (bouton « Rechercher des mises à jour »)
+MAJ = {"message": "", "info": None}
 
 CHOIX = {("transcription", "modele"): stt.CHOIX}
 # Écrits par la barre quand on change le profil du PC (grande application › Paramètres), sans ligne à l'écran.
@@ -103,9 +106,34 @@ def installer(ctx, reg):
               r"\bcles? d'?api\b|\b(?:modeles?|ia)\b.*\b(?:charges?|installes?)\b",
               lambda m, t: [("quelle_ia", {})], priorite=20)
 
+    def maj_verifier():
+        """Vérifie sur GitHub (dans le fil de l'API, l'interface ne bloque pas) sans rien installer."""
+        r = mise_a_jour.verifier_maintenant(config.charger())
+        MAJ["message"], MAJ["info"] = r["message"], r.get("info")
+
+    def maj_installer():
+        info = MAJ["info"]
+        if not info:
+            MAJ["message"] = "Cherche d'abord les mises à jour."
+            return
+        MAJ["message"] = f"Téléchargement de la version {info['version']}… Jarvis va redémarrer tout seul."
+        MAJ["info"] = None
+
+        def travail():
+            try:
+                mise_a_jour.appliquer(info, ctx.etat)
+            except Exception:  # noqa: BLE001
+                MAJ["message"] = "Le téléchargement de la mise à jour a échoué : réessaie plus tard."
+        threading.Thread(target=travail, daemon=True, name="mise-a-jour-manuelle").start()
+
     def api(methode, p):
         cfg = config.charger()
         if methode == "POST":
+            if p.get("cle") in ("maj_verifier", "maj_installer"):
+                (maj_verifier if p["cle"] == "maj_verifier" else maj_installer)()
+                donnees = api("GET", {})
+                donnees["message"] = MAJ["message"]       # affiché par la grande application
+                return donnees
             if p.get("cle") == "voix" and p.get("valeur") in CATALOGUE and hasattr(ctx, "changer_voix"):
                 ctx.changer_voix(p["valeur"])
             elif (p.get("section"), p.get("cle")) == ("transcription", "modele") and hasattr(ctx, "changer_transcription"):
@@ -139,13 +167,16 @@ def installer(ctx, reg):
         modeles = modeles or [cfg["cerveau"]["modele"]]
         choix = dict(CHOIX)
         try:
-            from core.audio import liste_micros
-            choix[("micro", "appareil")] = liste_micros(str(cfg["micro"]["appareil"] or ""))
+            lister = getattr(ctx, "liste_micros", None)       # moteur « sans voix » : la liste vient de JarvisVoix
+            if lister is None:
+                from core.audio import liste_micros as lister
+            choix[("micro", "appareil")] = lister(str(cfg["micro"]["appareil"] or ""))
         except Exception:  # noqa: BLE001
             choix[("micro", "appareil")] = [{"valeur": "", "titre": "Celui de Windows"}]
         return {"ok": True, "voix": {"actuelle": ctx.voix_actuelle() if hasattr(ctx, "voix_actuelle") else None,
                                      "liste": [{"nom": n, "titre": v["titre"]} for n, v in CATALOGUE.items()]},
                 "modeles": modeles, "demarrage_windows": demarrage.est_active(),
+                "maj": {"message": MAJ["message"], "disponible": bool(MAJ["info"])},
                 "reglages": [{"section": s, "cle": c, "type": t, "libelle": l, "valeur": cfg[s][c],
                               **({"choix": choix[(s, c)]} if (s, c) in choix else {})} for s, c, t, l in REGLAGES]}
 

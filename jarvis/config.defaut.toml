@@ -126,8 +126,30 @@ enregistrer_derniere_phrase = false
 url = "http://127.0.0.1:47802"
 
 [serveur]
-# API locale de Jarvis (l'île Givre et l'extension Chrome s'y connectent).
+# API locale de Jarvis, servie par JarvisVoix.exe (la barre et l'extension Chrome s'y connectent).
 port = 47801
+# Python de secours (modules pas encore portés en Rust) : JarvisVoix.exe le lance à la demande sur ce port interne.
+port_modules = 47803
+# false = ne jamais lancer le Python (quand tous les modules seront en Rust).
+secours_python = true
+# true = le lancer dès le démarrage (indispensable tant que des rappels, minuteurs, routines et annonces sont en Python).
+secours_au_demarrage = true
+# Arrêt du Python après N secondes sans requête (0 = jamais, pendant la transition).
+secours_inactif_s = 0
+
+# ── JarvisVoix.exe (la voix en Rust) ─────────────────────────────────────────────────────────────────
+# Il lit aussi [micro] (appareil, seuil_activation, silence_fin, duree_max, attente_debut, conversation…),
+# [transcription] (mots), [voix] (voix, lenteur, volume, sortie) et [conversation] (mode_casque…) ci-dessus.
+[stt]
+# Moteur qui transcrit ta voix : "parakeet" (CPU, léger).
+moteur = "parakeet"
+# Le modèle de transcription sort de la mémoire après ce nombre de secondes sans que tu parles (0 = jamais).
+decharger_apres_s = 300
+
+[audio]
+# Sensibilité du détecteur de voix (0 à 1) et nombre de fils de calcul pour l'écoute (0 = automatique).
+seuil_vad = 0.5
+threads = 0
 
 [annonces]
 # Jarvis annonce à voix haute ce qui arrive.

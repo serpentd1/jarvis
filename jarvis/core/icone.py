@@ -33,7 +33,7 @@ def dessiner(couleur, taille=64) -> Image.Image:
 class Icone:
     def __init__(self, etat, givre, cfg_general, voix_actuelle=None, changer_voix=None):
         import pystray
-        from .tts import CATALOGUE
+        from .catalogue import CATALOGUE
         self.etat, self.givre, self.cfg = etat, givre, cfg_general
 
         def action_voix(nom):

@@ -23,17 +23,7 @@ HALLUCINATIONS = (
 PARAKEET = {"nom": "nemo-parakeet-tdt-0.6b-v3", "depot": "istupakov/parakeet-tdt-0.6b-v3-onnx",
             "precision": "int8"}
 FRANCAIS = {"depot": "bofenghuang/whisper-large-v3-french-distil-dec16", "dossier": "whisper-fr"}
-# Les choix proposés dans les Paramètres et à la voix (« passe sur Whisper »).
-CHOIX = [{"valeur": "francais", "titre": "Whisper français"},
-         {"valeur": "parakeet", "titre": "Parakeet"},
-         {"valeur": "large-v3-turbo", "titre": "Whisper"}]
-
-
-def titre(modele: str) -> str:
-    m = str(modele).lower()
-    if m.startswith("francais"):
-        return "Whisper français"
-    return "Parakeet" if m.startswith("parakeet") else "Whisper"
+from .stt_choix import CHOIX, est_parakeet, titre  # noqa: E402,F401  (légers, sans numpy)
 
 
 def chemin_francais() -> str:
@@ -50,10 +40,6 @@ CORRECTIONS = (
     (re.compile(r"\bpro\s?n[oa]t(?:e?s)?\b", re.IGNORECASE), "Pronote"),
     (re.compile(r"^launch\b", re.IGNORECASE), "Lance"),          # « lance Chrome » écrit en anglais
 )
-
-
-def est_parakeet(cfg: dict) -> bool:
-    return str(cfg.get("modele", "")).lower().startswith("parakeet")
 
 
 def telecharger_parakeet():

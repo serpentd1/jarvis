@@ -5,7 +5,7 @@ from pathlib import Path
 
 RACINE = Path(__file__).resolve().parent.parent
 MODELES = RACINE / "modeles"
-FICHIER_CONFIG = RACINE / "config.toml"
+FICHIER_CONFIG = Path(os.environ.get("JARVIS_CONFIG") or RACINE / "config.toml")   # JARVIS_CONFIG : pour les tests
 DONNEES = Path(os.environ.get("APPDATA", RACINE)) / "Jarvis"
 
 DEFAUTS = {
@@ -28,7 +28,7 @@ DEFAUTS = {
     "cerveau": {"ollama_url": "http://127.0.0.1:11434", "modele": "qwen3.5:4b", "modele_rapide": "", "historique": 3,
                 "contexte": 8192, "garder_en_memoire": "30m", "temperature": 0.4},
     "givre": {"url": "http://127.0.0.1:47802"},          # la barre de Jarvis (JarvisBarre.exe), pas Givre
-    "serveur": {"port": 47801},
+    "serveur": {"port": 47801, "port_voix": 47804, "port_modules": 47803},   # port_voix : ancien relais, plus utilisé ; port_modules : Python de secours
     "annonces": {"actif": True, "pronote": True, "mail": True, "discord": True, "minuteur": True,
                  "telephone": True, "telephone_applis": False, "ne_pas_deranger": "", "lire_reponses_ile": False},
     "discord": {"confirmer_avant_envoi": True, "memoire": 30},

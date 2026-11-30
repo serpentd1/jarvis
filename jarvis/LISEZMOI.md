@@ -199,12 +199,18 @@ Tu peux coller n'importe quelle clé d'API : Jarvis devine le service d'après l
 - **Jarvis ne démarre plus, ou un fichier a disparu** : ton antivirus l'a peut-être mis en quarantaine. Restaure-le, autorise le dossier de Jarvis, puis relance l'installeur. Ce qui est déjà installé n'est pas retéléchargé.
 - **Pour comprendre ce qui se passe** : menu de l'icône → **Journal de Jarvis** (`%APPDATA%\Jarvis\jarvis.log`).
 
+## Installation et fabrication du paquet
+
+- **Moteur vocal** : `JarvisVoix.exe` (Rust, dossier `voix\`) gÃ¨re Â« Hey Jarvis Â», l'Ã©coute (Parakeet) et la voix. Jarvis.exe le lance Ã  cÃ´tÃ© de Python (`--sans-voix`). `JarvisFond.exe` (`fond\`) est le fond d'Ã©cran animÃ©.
+- **Installation par dÃ©faut** : Python lÃ©ger (`requirements-leger.txt` : plus de CUDA, numpy ni Whisper). Dans le paquet : openwakeword, vad, `parakeet\nemo128.onnx`, `runtime\` (onnxruntime, espeak-ng). `outils\telecharger_modeles.py` ne tÃ©lÃ©charge plus que Parakeet (â‰ˆ 620 Mo, Hugging Face `istupakov/parakeet-tdt-0.6b-v3-onnx`) et la voix locale.
+- **Mode secours (voix 100 % Python, lourd)** : case Â« Mode vocal Python Â» de l'installeur, ou `Installer-Jarvis.exe --voix-python`, ou `Installer-Jarvis.bat -Secours` (installe `requirements.txt` + modÃ¨les Whisper).
+- **Fabriquer l'installeur** : `powershell -ExecutionPolicy Bypass -File outils\construire.ps1` (compile barre, Jarvis.exe, JarvisFond.exe, `voix` avec `--features reels`, puis empaquette et compile l'installeur).
 ## Comment c'est fait
 
 | Pièce | Outil | Où ça tourne |
 |---|---|---|
 | « Hey Jarvis » | openWakeWord | processeur, très léger |
-| Ta voix → texte | faster-whisper `large-v3-turbo` | carte graphique (0,2 s) |
+| Ta voix → texte | Parakeet dans JarvisVoix.exe (secours : faster-whisper `large-v3-turbo`) | processeur (secours : carte graphique) |
 | Réflexion et actions | LM Studio `qwen3-4b` (ou la clé d'API choisie) + raccourcis instantanés | carte graphique (0,3 à 0,8 s) |
 | Texte → voix | Kokoro (voix HD) | GPU CUDA si disponible, sinon processeur |
 | Texte → voix | Piper (voix rapides) | processeur |

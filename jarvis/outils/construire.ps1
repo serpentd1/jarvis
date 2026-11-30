@@ -1,4 +1,4 @@
-# Construit dist\Installer-Jarvis.exe : UN seul fichier à donner, pour UNE seule appli (une seule icône) :
+﻿# Construit dist\Installer-Jarvis.exe : UN seul fichier à donner, pour UNE seule appli (une seule icône) :
 # la voix de Jarvis + JarvisBarre.exe (l'île en haut de l'écran ET les widgets du bureau, ex-Givre) + extension Chrome.
 # L'icône (jarvis.ico) se redessine avec : .venv\Scripts\python.exe outils\icone_jarvis.py
 #   powershell -ExecutionPolicy Bypass -File outils\construire.ps1            (tout recompiler)
@@ -37,11 +37,33 @@ $lanceur = "$jarvis\lanceur\target\release\Jarvis.exe"
 try { Copy-Item $lanceur "$jarvis\Jarvis.exe" -Force -ErrorAction Stop }
 catch { Write-Host "(jarvis\Jarvis.exe est en train de tourner : pas remplacé, l'installeur prend la version compilée)" -ForegroundColor Yellow }
 
+Etape "Compilation de JarvisFond.exe (fond d'écran animé)"
+cargo build --release --manifest-path "$jarvis\fond\Cargo.toml"
+Verifier "JarvisFond.exe ne compile pas"
+$fond = "$jarvis\fond\target\release\JarvisFond.exe"
+try { Copy-Item $fond "$jarvis\JarvisFond.exe" -Force -ErrorAction Stop }
+catch { Write-Host "(jarvis\JarvisFond.exe tourne : pas remplacé, l'installeur prend la version compilée)" -ForegroundColor Yellow }
+
+Etape "Compilation de JarvisVoix.exe (moteur vocal en Rust, avec les vraies bibliothèques)"
+cargo build --release --features reels --manifest-path "$jarvis\voix\Cargo.toml"
+Verifier "JarvisVoix.exe ne compile pas"
+$voix = "$jarvis\voix\target\release\JarvisVoix.exe"
+if (-not (Test-Path $voix)) { Write-Host "JarvisVoix.exe introuvable après compilation." -ForegroundColor Red; exit 1 }
+try { Copy-Item $voix "$jarvis\JarvisVoix.exe" -Force -ErrorAction Stop }
+catch { Write-Host "(jarvis\JarvisVoix.exe tourne : pas remplacé, l installeur prend la version compilée)" -ForegroundColor Yellow }
+
+# Fichiers qui doivent exister avant d empaqueter (sinon l installeur serait cassé sans le dire)
+foreach ($f in "runtime\onnxruntime.dll", "runtime\onnxruntime_providers_shared.dll", "runtime\espeak-ng\espeak-ng.dll",
+    "runtime\espeak-ng\espeak-ng-data", "modeles\openwakeword", "modeles\vad", "modeles\parakeet\nemo128.onnx",
+    "modeles\parakeet\vocab.txt", "modeles\parakeet\config.json", "requirements-leger.txt") {
+    if (-not (Test-Path "$jarvis\$f")) { Write-Host "Fichier manquant : $f" -ForegroundColor Red; exit 1 }
+}
+
 Etape "Rassemblement des fichiers à installer"
 $charge = Join-Path $dist "charge"
 Remove-Item $charge -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory -Force $charge | Out-Null
-Copy-Item "$jarvis\main.py", "$jarvis\requirements.txt", "$jarvis\LISEZMOI.md", "$jarvis\VERSION", "$jarvis\prompt-systeme.defaut.txt", $lanceur $charge
+Copy-Item "$jarvis\main.py", "$jarvis\requirements.txt", "$jarvis\requirements-leger.txt", "$jarvis\LISEZMOI.md", "$jarvis\VERSION", "$jarvis\prompt-systeme.defaut.txt", $lanceur $charge
 # Réglages NEUTRES (config.defaut.toml), jamais ton config.toml : il contient tes contacts, ta ville…
 Copy-Item "$jarvis\config.defaut.toml" "$charge\config.toml"
 if (Test-Path "$jarvis\DEPOT") { Copy-Item "$jarvis\DEPOT" $charge }
@@ -53,6 +75,15 @@ New-Item -ItemType Directory "$charge\outils" | Out-Null
 Copy-Item "$jarvis\outils\telecharger_modeles.py" "$charge\outils"
 Copy-Item "$jarvis\extension-chrome" "$charge\extension-chrome" -Recurse
 Copy-Item $barre "$charge\JarvisBarre.exe"
+Copy-Item $voix "$charge\JarvisVoix.exe"   # à côté de Jarvis.exe : le lanceur le cherche là
+Copy-Item $fond "$charge\JarvisFond.exe"   # la barre le lance quand le fond animé est activé
+# Bibliothèques ONNX et espeak-ng (à côté de modeles\ dans le dossier installé)
+Copy-Item "$jarvis\runtime" "$charge\runtime" -Recurse
+# Petits modèles embarqués. Parakeet (encoder ~620 Mo, decoder_joint) n est PAS dans la charge : outils\telecharger_modeles.py
+# le télécharge à l installation (Hugging Face), comme les voix Kokoro/Piper.
+New-Item -ItemType Directory "$charge\modeles\parakeet" -Force | Out-Null
+foreach ($m in "openwakeword", "vad") { Copy-Item "$jarvis\modeles\$m" "$charge\modeles\$m" -Recurse }
+foreach ($f in "nemo128.onnx", "vocab.txt", "config.json") { Copy-Item "$jarvis\modeles\parakeet\$f" "$charge\modeles\parakeet" }
 $zip = Join-Path $dist "charge.zip"
 Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path "$charge\*" -DestinationPath $zip

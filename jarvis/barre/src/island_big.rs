@@ -71,6 +71,8 @@ pub struct BigUi {
     pub mem_confirm: Option<std::time::Instant>,
     /// Paramètres : page choisie (n° dans reglages::PAGES).
     pub reg_page: usize,
+    /// Paramètres : texte de la barre de recherche (vide = tout afficher).
+    pub reg_search: String,
     /// Dernière page de la grande appli (pour « Page qui s'ouvre en premier : Dernière page »).
     pub last_view: Option<View>,
     /// Dernière image de la caméra de l'imprimante, message de la recherche, 1er clic sur « Arrêter ».
@@ -109,6 +111,7 @@ impl Default for BigUi {
             mem_filter: 0,
             mem_sort: 0,
             mem_search: String::new(),
+            reg_search: String::new(),
             mem_checked: Vec::new(),
             mem_edit: None,
             mem_confirm: None,
@@ -1755,9 +1758,10 @@ pub type JRow = (String, String, Option<bool>, Vec<(Action, &'static str)>);
 pub fn jarvis_rows(r: &R) -> Vec<JRow> {
     let mut rows: Vec<JRow> = Vec::new();
     // ── allumer / éteindre (et la mémoire qu'on libère)
-    let voix = if r.jarvis.online() { "allumée" } else { "coupée (la barre et l'IA écrite marchent)" };
-    let bouton = if r.jarvis.online() { "Couper la voix" } else { "Allumer la voix" };
-    rows.push(("Voix de Jarvis (« Hey Jarvis », Whisper, la voix) : coupée, elle ne prend plus de mémoire".into(), voix.into(), None, vec![(Action::IleN(N_POWER, 0), bouton)]));
+    let coupee = crate::ia::coupee();
+    let voix = if coupee { "IA coupée : seule la barre tourne" } else if r.jarvis.online() { "allumée" } else { "ne répond pas" };
+    let bouton = if coupee { "Allumer l'IA" } else { "Couper l'IA" };
+    rows.push(("IA de Jarvis (voix, Python, LM Studio, Ollama) : coupée, il ne reste que la barre en mémoire".into(), voix.into(), None, vec![(Action::IleN(N_POWER, 0), bouton)]));
     rows.push(("Allumer la voix au démarrage du PC (sinon seulement la barre)".into(), String::new(), Some(r.cfg.voix_demarrage), vec![(Action::IleN(N_POWER, 1), "")]));
     rows.push(("« Quitter Jarvis » arrête aussi LM Studio et décharge son modèle".into(), String::new(), Some(r.cfg.stop_lmstudio), vec![(Action::IleN(N_POWER, 2), "")]));
     rows.push(("Avec une clé d'API, ne jamais charger l'IA de ce PC (LM Studio, plusieurs Go)".into(), String::new(), Some(r.cfg.sans_local), vec![(Action::IleN(N_POWER, 3), "")]));
@@ -1802,6 +1806,12 @@ pub fn jarvis_rows(r: &R) -> Vec<JRow> {
         let titre = arr(Some(&v["voix"]), "liste").into_iter().find(|x| s(x, "nom") == voix).map(|x| s(x, "titre")).unwrap_or(voix);
         rows.push(("Voix".into(), titre.into(), None, vec![(Action::IleN(N_VOICE, 0), "‹"), (Action::IleN(N_VOICE, 1), "›")]));
         rows.push(("Lancer Jarvis au démarrage de Windows".into(), String::new(), v["demarrage_windows"].as_bool(), vec![(Action::IleN(N_STARTUP, 0), "")]));
+        let maj = &v["maj"];
+        let mut boutons = vec![(Action::IleN(N_MAJ, 0), "Rechercher")];
+        if maj["disponible"].as_bool() == Some(true) {
+            boutons.push((Action::IleN(N_MAJ, 1), "Installer"));
+        }
+        rows.push(("Rechercher des mises à jour".into(), maj["message"].as_str().unwrap_or("").into(), None, boutons));
     }
     for (i, rg) in arr(Some(v), "reglages").into_iter().enumerate() {
         let lab = s(rg, "libelle").to_string();

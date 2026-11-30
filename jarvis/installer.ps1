@@ -1,4 +1,6 @@
 ﻿# Installation de Jarvis (version de test). Lancé par Installer-Jarvis.bat.
+# -Secours : ancien moteur vocal tout en Python (lourd : CUDA, Whisper, numpy...). Par defaut : Python leger + JarvisVoix.exe.
+param([switch]$Secours)
 $ErrorActionPreference = "Stop"
 Set-Location $PSScriptRoot
 
@@ -36,5 +38,12 @@ if (Test-Path $lms) {
 Write-Host "PC trop lent ou pas de place ? Tu peux aussi coller une clé gratuite (Google Gemini ou Groq) dans les réglages de Jarvis : clic droit sur la barre, Paramètres, IA." -ForegroundColor Yellow
 
 Etape "Test complet"
-.venv\Scripts\python.exe main.py --test
+# --test charge tout l'ancien moteur vocal : en mode lÃ©ger, on vÃ©rifie seulement les bibliothÃ¨ques et les fichiers de la voix.
+if ($Secours) { .venv\Scripts\python.exe main.py --test }
+else {
+    .venv\Scripts\python.exe -c "import aiohttp, requests, psutil, PIL"
+    foreach ($f in "JarvisVoix.exe", "runtime\onnxruntime.dll", "modeles\parakeet\encoder-model.int8.onnx") {
+        if (-not (Test-Path $f)) { Write-Host "Fichier manquant : $f" -ForegroundColor Yellow }
+    }
+}
 Write-Host "`nC'est prêt ! Lance Jarvis avec Lancer-Jarvis.bat" -ForegroundColor Green

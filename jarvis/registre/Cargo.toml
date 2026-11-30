@@ -1,0 +1,11 @@
+[package]
+name = "jarvis-registre"
+version = "0.1.0"
+edition = "2024"
+description = "Le registre d'outils de Jarvis en Rust : l'equivalent de modules/__init__.py (Registre, Resultat, Ctx, Module)"
+
+[dependencies]
+serde = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+regex-lite = "0.1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_SystemInformation"] }

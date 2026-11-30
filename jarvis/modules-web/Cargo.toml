@@ -1,0 +1,11 @@
+[package]
+name = "jarvis-modules-web"
+version = "0.1.0"
+edition = "2024"
+description = "Lot de modules Jarvis portes en Rust : web (voir ../registre/PORTAGE.md)"
+
+[dependencies]
+jarvis-registre = { path = "../registre" }
+serde_json = { version = "1", features = ["preserve_order"] }
+regex-lite = "0.1"
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Networking_WinHttp", "Win32_System_Registry", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }

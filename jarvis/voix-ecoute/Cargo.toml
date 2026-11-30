@@ -1,0 +1,20 @@
+[package]
+name = "voix-ecoute"
+version = "0.1.0"
+edition = "2021"
+description = "Ecoute de Jarvis : micro, mot-cle Hey Jarvis, VAD, reconnaissance vocale (Parakeet TDT)"
+
+[dependencies]
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
+cpal = "0.15"
+log = "0.4"
+
+[dev-dependencies]
+ort = { version = "=2.0.0-rc.10", default-features = false, features = ["std", "load-dynamic"] }
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 4
+panic = "unwind"
+strip = true

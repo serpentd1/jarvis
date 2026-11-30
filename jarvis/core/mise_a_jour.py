@@ -60,14 +60,46 @@ def appliquer(info: dict, etat):
                      creationflags=DETACHE, close_fds=True)
 
 
-def demarrer(cfg: dict, etat):
-    m = cfg.get("mise_a_jour", {})
-    depot = str(m.get("depot", "")).strip()
+def depot_configure(cfg: dict) -> str:
+    """Dépôt GitHub (config.toml [mise_a_jour].depot, sinon fichier DEPOT de l'installeur), « » si aucun."""
+    depot = str(cfg.get("mise_a_jour", {}).get("depot", "")).strip()
     if not depot:                                  # le fichier DEPOT est fourni (et remplacé) par l'installeur
         try:
             depot = (RACINE / "DEPOT").read_text(encoding="utf-8").strip()
         except OSError:
             depot = ""
+    return depot
+
+
+def verifier_maintenant(cfg: dict) -> dict:
+    """Vérification à la demande (bouton des Paramètres), sans rien installer.
+    {"etat": "a_jour" | "disponible" | "erreur", "message": phrase pour l'utilisateur, "info": {...} si disponible}."""
+    locale = version_locale()
+    depot = depot_configure(cfg)
+    if not depot:
+        return {"etat": "erreur", "message": "Aucun dépôt de mises à jour n'est configuré "
+                "([mise_a_jour] depot dans config.toml, ou fichier DEPOT)."}
+    if not (RACINE / "installation.log").exists():
+        return {"etat": "erreur", "message": "Cette copie de Jarvis est un dossier de développement (pas d'installation.log) : "
+                "les mises à jour ne s'y appliquent pas."}
+    try:
+        info = derniere_version(depot)
+    except requests.RequestException:
+        return {"etat": "erreur", "message": "Impossible de joindre GitHub : vérifie ta connexion Internet."}
+    except Exception:  # noqa: BLE001
+        log.warning("vérification de mise à jour impossible", exc_info=True)
+        return {"etat": "erreur", "message": "La vérification des mises à jour a échoué."}
+    if not info:
+        return {"etat": "erreur", "message": f"Aucune version téléchargeable trouvée sur le dépôt {depot}."}
+    if en_nombres(info["version"]) > en_nombres(locale):
+        return {"etat": "disponible", "info": info, "message": f"Nouvelle version {info['version']} disponible "
+                f"(tu as la {locale})."}
+    return {"etat": "a_jour", "message": f"Jarvis est à jour (version {locale})."}
+
+
+def demarrer(cfg: dict, etat):
+    m = cfg.get("mise_a_jour", {})
+    depot = depot_configure(cfg)
     if not m.get("auto", True) or not depot or not (RACINE / "installation.log").exists():
         return                                     # pas configuré, ou dossier de développement
 

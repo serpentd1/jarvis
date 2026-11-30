@@ -38,6 +38,8 @@ pub struct Options {
     pub raccourcis: bool,
     pub auto: bool,
     pub relancer: bool,
+    /// Mode vocal Python (secours, lourd) : requirements.txt complet + modèles Whisper, au lieu de requirements-leger.txt.
+    pub secours: bool,
 }
 
 impl Options {
@@ -51,6 +53,7 @@ impl Options {
             raccourcis: true,
             auto: false,
             relancer: false,
+            secours: false,
         }
     }
 }
@@ -153,7 +156,7 @@ fn etapes(o: &Options) -> Result<(), String> {
         let _ = std::fs::create_dir_all(&dossier);
         let _ = std::fs::write(dossier.join("materiel.txt"), profils::vers_texte(&materiel));
     }
-    if ancienne_config.is_none() {
+    if ancienne_config.is_none() && o.secours {
         adapter_config(d, profil, &materiel)?;
     }
     // L'IA sur ce PC (LM Studio et le modèle du profil) se télécharge EN MÊME TEMPS que le reste.
@@ -165,8 +168,10 @@ fn etapes(o: &Options) -> Result<(), String> {
         journal("IA sur ce PC : pas installée (tu utiliseras ta clé NVIDIA : mode ultra performant).");
         None
     };
-    let gpu = materiel.nvidia || carte_nvidia();
-    if gpu {
+    let gpu = o.secours && (materiel.nvidia || carte_nvidia());
+    if !o.secours {
+        journal("Voix de Jarvis : moteur intégré (JarvisVoix.exe), Python allégé (sans CUDA ni Whisper).");
+    } else if gpu {
         journal("Carte graphique NVIDIA trouvée : ta voix sera transcrite par la carte graphique.");
     } else {
         journal("Pas de carte NVIDIA : la transcription se fera sur le processeur, avec un modèle plus petit.");
@@ -176,9 +181,25 @@ fn etapes(o: &Options) -> Result<(), String> {
     progres(60);
     let uv = trouver_ou_installer_uv(d)?;
 
-    etat("Python et ses bibliothèques (≈ 1,5 Go : quelques minutes)");
+    etat(if o.secours { "Python et ses bibliothèques, mode secours (≈ 1,5 Go : quelques minutes)" } else { "Python et ses bibliothèques (léger : quelques minutes)" });
     executer(&uv, &["venv", "--allow-existing", "--python", "3.12", ".venv"], d, 70, 100)?;
-    let exigences = if gpu { "requirements.txt".to_string() } else { exigences_sans_gpu(d)? };
+    let exigences = if !o.secours {
+        "requirements-leger.txt".to_string()
+    } else if gpu {
+        "requirements.txt".to_string()
+    } else {
+        exigences_sans_gpu(d)?
+    };
+    // le lanceur (Jarvis.exe) choisit le moteur vocal Python quand ce fichier existe
+    if let Ok(appdata) = std::env::var("APPDATA") {
+        let marque_secours = Path::new(&appdata).join(r"Jarvis\voix-python");
+        if o.secours {
+            let _ = std::fs::create_dir_all(Path::new(&appdata).join("Jarvis"));
+            let _ = std::fs::write(&marque_secours, "");
+        } else {
+            let _ = std::fs::remove_file(&marque_secours);
+        }
+    }
     // déjà à jour (même liste que la dernière fois) : on saute. Sinon uv garde ses téléchargements en cache.
     let marque = d.join(r".venv\jarvis-exigences.txt");
     let liste = std::fs::read_to_string(d.join(&exigences)).unwrap_or_default();
@@ -190,8 +211,14 @@ fn etapes(o: &Options) -> Result<(), String> {
         let _ = std::fs::write(&marque, &liste);
     }
 
-    etat("Modèles de voix et d'écoute (≈ 1,7 Go)");
-    executer(d.join(r".venv\Scripts\python.exe"), &[r"outils\telecharger_modeles.py"], d, 450, 700)?;
+    if o.secours {
+        etat("Modèles de voix et d'écoute, mode secours (≈ 1,7 Go)");
+        executer(d.join(r".venv\Scripts\python.exe"), &[r"outils\telecharger_modeles.py", "--secours"], d, 450, 700)?;
+    } else {
+        // « Hey Jarvis » et le détecteur de voix sont dans le paquet ; reste Parakeet (≈ 620 Mo) et la voix locale
+        etat("Modèles de transcription et de voix (≈ 0,7 Go)");
+        executer(d.join(r".venv\Scripts\python.exe"), &[r"outils\telecharger_modeles.py"], d, 450, 700)?;
+    }
 
     if o.raccourcis {
         etat("Raccourcis et menu Démarrer");

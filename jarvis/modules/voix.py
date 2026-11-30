@@ -1,7 +1,7 @@
 """Changer la voix de Jarvis : « change de voix », « prends une voix d'homme », « voix Pierre »."""
 import threading
 
-from core.tts import CATALOGUE, est_telechargee
+from core.catalogue import CATALOGUE, est_telechargee
 from . import Resultat, normaliser
 
 HOMMES = ["tom", "pierre", "jarvis"]

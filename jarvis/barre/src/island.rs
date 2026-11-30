@@ -144,6 +144,10 @@ pub const N_PRINTER: u8 = 52;
 pub const N_POWER: u8 = 53;
 /// Bouton IA de la barre du haut : Complète → Semi → Coupée.
 pub const N_IA_NIVEAU: u8 = 54;
+/// Jarvis et voix : 0 rechercher les mises à jour, 1 installer celle qui est disponible.
+pub const N_MAJ: u8 = 55;
+/// Fond d'écran animé : 0 activer / couper, 1 source fichier, 2 source YouTube, 3 choisir le fichier, 4 saisir le lien, 5 installer yt-dlp.
+pub const N_FOND: u8 = 56;
 
 /// Ce que vise le champ de saisie de l'île.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -174,6 +178,10 @@ pub enum InputFor {
     Pai(usize),
     /// Réglage texte des Paramètres (ville, clé d'API, Discord…).
     Param(crate::settings::F),
+    /// Barre de recherche des Paramètres (filtre les réglages pendant la frappe).
+    ParamSearch,
+    /// Lien YouTube du fond d'écran animé.
+    Fond,
 }
 
 impl InputFor {
@@ -193,6 +201,8 @@ impl InputFor {
             13 => InputFor::Pin,
             14 => InputFor::MemSearch,
             15 => InputFor::MemRename,
+            18 => InputFor::ParamSearch,
+            19 => InputFor::Fond,
             _ => InputFor::Chat,
         }
     }
@@ -214,6 +224,8 @@ impl InputFor {
             InputFor::Pin => 13,
             InputFor::Pai(_) => 16,
             InputFor::Param(_) => 17,
+            InputFor::ParamSearch => 18,
+            InputFor::Fond => 19,
             InputFor::MemSearch => 14,
             InputFor::MemRename => 15,
         }
