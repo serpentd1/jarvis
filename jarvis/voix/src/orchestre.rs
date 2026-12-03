@@ -91,7 +91,10 @@ struct Echange {
     dit_au_debut: String,
     fin_phrase: Instant,
     t_cerveau: Option<Instant>,
+    t_fin_cerveau: Option<Instant>,
     t_voix: Option<Instant>,
+    /// Temps entre la fin de la parole détectée et la fin de la transcription (None : demande écrite).
+    stt_ms: Option<u128>,
     depuis_texte: bool,
     reponse_tx: Option<Sender<Reponse>>,
 }
@@ -114,6 +117,9 @@ pub struct Jarvis {
     pas_dit: String,
     suivant: u64,
     fin_voulue: Option<Instant>,
+    /// Chrono du tour en cours d'écoute : fin de la parole détectée, puis durée jusqu'à la transcription (ms).
+    fin_parole: Option<Instant>,
+    stt_ms: Option<u128>,
 }
 
 impl Jarvis {
@@ -130,6 +136,8 @@ impl Jarvis {
             pas_dit: String::new(),
             suivant: 0,
             fin_voulue: None,
+            fin_parole: None,
+            stt_ms: None,
         }
     }
 
@@ -228,10 +236,14 @@ impl Jarvis {
                 *limite = None;
                 self.changer("parole", "Je t'entends…", "", 0.0);
             }
-            (Phase::Ecoute { .. }, Evt::FinParole) => self.changer("reflechit", "", "", 0.0),
+            (Phase::Ecoute { .. }, Evt::FinParole) => {
+                self.fin_parole = Some(Instant::now());
+                self.changer("reflechit", "", "", 0.0)
+            }
             (Phase::Ecoute { mode, mot_cle, .. }, Evt::Transcription { texte, audio_ms, calcul_ms }) => {
                 let (mode, mot_cle) = (*mode, *mot_cle);
                 info!("transcription {audio_ms} ms d'audio en {calcul_ms} ms");
+                self.stt_ms = self.fin_parole.take().map(|t| t.elapsed().as_millis());
                 self.phase = Phase::Repos;
                 self.texte_entendu(mode, mot_cle, texte, Instant::now());
             }
@@ -376,7 +388,9 @@ impl Jarvis {
             dit_au_debut: String::new(),
             fin_phrase,
             t_cerveau: None,
+            t_fin_cerveau: None,
             t_voix: None,
+            stt_ms: self.stt_ms.take(),
             depuis_texte,
             reponse_tx: rep_tx,
         };
@@ -445,6 +459,7 @@ impl Jarvis {
         if let Some(tx) = ex.reponse_tx.take() {
             let _ = tx.send(rep.clone());
         }
+        ex.t_fin_cerveau = Some(Instant::now());
         ex.rep = Some(rep);
         ex.cerveau_fini = true;
         ex.dernier_dire = Instant::now();
@@ -618,15 +633,42 @@ impl Jarvis {
         }
     }
 
+    /// Une ligne de temps par tour dans le journal de la voix : « tour : stt=0.42s ia_1er=0.90s … ».
     fn journal_latence(&self, ex: &Echange) {
         if !self.cfg().oui("conversation", "journal_latence") {
             return;
         }
-        let Some(voix) = ex.t_voix else { return };
         let ms = |a: Instant, b: Instant| b.saturating_duration_since(a).as_millis();
-        let cerveau = ex.t_cerveau.map(|c| format!("1re phrase de l'IA {} ms · ", ms(ex.fin_phrase, c))).unwrap_or_default();
-        let total = ms(ex.fin_phrase, voix);
-        info!("Latence : {cerveau}haut-parleur → total {total} ms{}", if total < 1500 { "" } else { " (trop lent)" });
+        let t = Temps {
+            stt: ex.stt_ms,
+            ia_1er: ex.t_cerveau.map(|c| ms(ex.fin_phrase, c)),
+            ia_fin: ex.t_fin_cerveau.map(|c| ms(ex.fin_phrase, c)),
+            tts_1re: ex.t_voix.map(|v| ms(ex.fin_phrase, v)),
+        };
+        info!("{}", t.ligne());
+    }
+}
+
+/// Les temps d'un tour, en ms. `ia_*` et `tts_1re` sont comptés depuis la fin de la transcription (ou la demande
+/// écrite) ; `stt` va de la fin de la parole détectée à la transcription.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Temps {
+    stt: Option<u128>,
+    ia_1er: Option<u128>,
+    ia_fin: Option<u128>,
+    tts_1re: Option<u128>,
+}
+
+impl Temps {
+    /// Fin de la parole → début de la première phrase dite (ce que l'utilisateur ressent).
+    fn total(&self) -> Option<u128> {
+        self.tts_1re.map(|t| t + self.stt.unwrap_or(0))
+    }
+
+    fn ligne(&self) -> String {
+        let s = |v: Option<u128>| v.map(|m| format!("{:.2}s", m as f64 / 1000.0)).unwrap_or_else(|| "-".into());
+        let lent = if self.total().is_some_and(|t| t >= 1500) { " (trop lent)" } else { "" };
+        format!("tour : stt={} ia_1er={} ia_fin={} tts_1re={} total={}{lent}", s(self.stt), s(self.ia_1er), s(self.ia_fin), s(self.tts_1re), s(self.total()))
     }
 }
 
@@ -646,3 +688,20 @@ pub fn canal() -> (Sender<Msg>, Receiver<Msg>) {
     channel()
 }
 
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ligne_de_temps_du_tour() {
+        let t = Temps { stt: Some(420), ia_1er: Some(600), ia_fin: Some(900), tts_1re: Some(800) };
+        assert_eq!(t.ligne(), "tour : stt=0.42s ia_1er=0.60s ia_fin=0.90s tts_1re=0.80s total=1.22s");
+        assert_eq!(t.total(), Some(1220));
+        let lent = Temps { stt: Some(900), ia_1er: Some(1000), ia_fin: None, tts_1re: Some(1200) };
+        assert!(lent.ligne().ends_with("total=2.10s (trop lent)") && lent.ligne().contains("ia_fin=-"));
+        // demande écrite : pas de transcription, pas de voix si l'appel a échoué
+        let ecrit = Temps { stt: None, ia_1er: None, ia_fin: None, tts_1re: None };
+        assert_eq!(ecrit.ligne(), "tour : stt=- ia_1er=- ia_fin=- tts_1re=- total=-");
+    }
+}
