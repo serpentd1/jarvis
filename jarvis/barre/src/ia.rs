@@ -66,6 +66,7 @@ struct Fichier {
 }
 
 /// Une demande au cerveau. Les messages gardent le format « Ollama » (rôle, contenu, images, appels d'outils).
+#[derive(Clone)]
 pub struct Requete {
     pub messages: Vec<Value>,
     pub outils: Vec<Value>,
@@ -194,6 +195,11 @@ pub fn enregistrer() {
 }
 
 /// La liste dans l'ordre d'essai (la clé est incluse : ne jamais l'afficher).
+/// Un service allumé a-t-il un petit modèle rapide ? (sans lui, se replier sur « le modèle rapide » ne changerait rien)
+pub fn a_un_modele_rapide() -> bool {
+    liste().iter().any(|f| f.on && !f.modele_rapide.trim().is_empty())
+}
+
 pub fn liste() -> Vec<Fournisseur> {
     avec(|e| e.fournisseurs.clone())
 }

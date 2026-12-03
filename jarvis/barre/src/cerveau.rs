@@ -48,11 +48,15 @@ pub struct Reglages {
     pub consigne: String,
     /// Le modèle à utiliser chez NVIDIA (config.toml, [conversation] modele) : vide = choisi tout seul.
     pub modele_api: String,
+    /// Au bout de ce délai (s) sans rien de l'IA, Jarvis dit « je réfléchis encore » (0 = jamais).
+    pub delai_attente_s: f64,
+    /// Au bout de ce délai (s) sans rien, l'IA est abandonnée et Jarvis se replie sur le modèle rapide (0 = jamais).
+    pub delai_repli_s: f64,
 }
 
 impl Default for Reglages {
     fn default() -> Self {
-        Reglages { modele_rapide: String::new(), temperature: 0.4, contexte: 8192, garder: "30m".into(), nom: "Jarvis".into(), historique: 3, consigne: String::new(), modele_api: String::new() }
+        Reglages { modele_rapide: String::new(), temperature: 0.4, contexte: 8192, garder: "30m".into(), nom: "Jarvis".into(), historique: 3, consigne: String::new(), modele_api: String::new(), delai_attente_s: 4.0, delai_repli_s: 13.0 }
     }
 }
 
@@ -71,6 +75,8 @@ impl Reglages {
             historique: v["historique"].as_u64().unwrap_or(d.historique as u64) as usize,
             consigne: v["consigne"].as_str().unwrap_or("").trim().to_string(),
             modele_api: v["modele_api"].as_str().unwrap_or("").trim().to_string(),
+            delai_attente_s: v["delai_attente_s"].as_f64().unwrap_or(d.delai_attente_s).max(0.0),
+            delai_repli_s: v["delai_repli_s"].as_f64().unwrap_or(d.delai_repli_s).max(0.0),
         })
     }
 }
@@ -622,6 +628,98 @@ fn requete(messages: &[Value], outils: &[Value], max_mots: u32, rapide: bool, re
     }
 }
 
+// ───────────────────────── délais de l'IA ─────────────────────────
+
+/// Signal interne : « dis que tu réfléchis encore » (jamais compté comme une phrase de la réponse).
+const ATTENTE_IA: &str = "\u{1}je-reflechis-encore";
+const PHRASE_ATTENTE_IA: &str = "Je réfléchis encore.";
+
+type AppelIa = dyn Fn(&Requete, Option<&mut dyn FnMut(&str) -> bool>) -> Result<ia::Retour, Echec> + Send + Sync;
+
+fn appel_reel() -> std::sync::Arc<AppelIa> {
+    std::sync::Arc::new(|r, flux| ia::discuter(r, flux))
+}
+
+/// Parle à l'IA avec des délais courts. Rien reçu après `attente` : `flux(ATTENTE_IA)` (Jarvis dit qu'il réfléchit
+/// encore). Rien reçu après `repli` : l'appel est abandonné et refait avec le petit modèle (`repli_possible`).
+/// Dès qu'une phrase arrive, les délais ne comptent plus. `flux` reçoit les phrases (si `direct`) dans le fil appelant.
+fn discuter_avec_delais(
+    req: &Requete,
+    direct: bool,
+    (attente, repli): (Duration, Duration),
+    repli_possible: bool,
+    appel: std::sync::Arc<AppelIa>,
+    flux: &mut dyn FnMut(&str) -> bool,
+) -> Result<ia::Retour, Echec> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    enum M {
+        Phrase(String),
+        Fin(Result<ia::Retour, Echec>),
+    }
+    let (tx, rx) = mpsc::channel::<M>();
+    let annule = Arc::new(AtomicBool::new(false));
+    {
+        let (req, annule, appel, tx) = (req.clone(), annule.clone(), appel.clone(), tx.clone());
+        std::thread::spawn(move || {
+            let tx2 = tx.clone();
+            let mut cb = move |p: &str| {
+                let _ = tx2.send(M::Phrase(p.to_string()));
+                !annule.load(Ordering::SeqCst)
+            };
+            let r = appel(&req, if direct { Some(&mut cb as &mut dyn FnMut(&str) -> bool) } else { None });
+            let _ = tx.send(M::Fin(r));
+        });
+    }
+    drop(tx);
+    let debut = Instant::now();
+    let (mut dit_attente, mut recu) = (false, false);
+    let repli_ok = repli_possible && !req.rapide && !repli.is_zero();
+    loop {
+        // prochain réveil : le « je réfléchis encore » ou l'abandon, tant que rien n'est arrivé
+        let mut prochain = Duration::from_secs(3600);
+        if !recu {
+            if !dit_attente && !attente.is_zero() {
+                prochain = prochain.min(attente.saturating_sub(debut.elapsed()));
+            }
+            if repli_ok {
+                prochain = prochain.min(repli.saturating_sub(debut.elapsed()));
+            }
+        }
+        match rx.recv_timeout(prochain) {
+            Ok(M::Phrase(p)) => {
+                recu = true;
+                if !annule.load(Ordering::SeqCst) && !flux(&p) {
+                    annule.store(true, Ordering::SeqCst); // le fil de l'IA s'arrête à sa prochaine phrase
+                    return Ok(ia::Retour { contenu: String::new(), appels: Vec::new() });
+                }
+            }
+            Ok(M::Fin(r)) => return r,
+            Err(mpsc::RecvTimeoutError::Disconnected) => return Err(Echec::Autre("l'appel à l'IA s'est arrêté".into())),
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if recu {
+                    continue;
+                }
+                if repli_ok && debut.elapsed() >= repli {
+                    crate::sys::log(&format!("cerveau : rien de l'IA après {:.0} s, je me replie sur le modèle rapide", debut.elapsed().as_secs_f64()));
+                    annule.store(true, Ordering::SeqCst);
+                    let mut r2 = req.clone();
+                    r2.rapide = true;
+                    return appel(&r2, if direct { Some(flux) } else { None });
+                }
+                if !dit_attente && !attente.is_zero() && debut.elapsed() >= attente {
+                    dit_attente = true;
+                    flux(ATTENTE_IA);
+                }
+            }
+        }
+    }
+}
+
+fn delais_de(reg: &Reglages) -> (Duration, Duration) {
+    (Duration::from_secs_f64(reg.delai_attente_s), Duration::from_secs_f64(reg.delai_repli_s))
+}
+
 // ───────────────────────── le cerveau ─────────────────────────
 
 pub struct Demande {
@@ -898,6 +996,9 @@ un outil pour cette page ou cette appli."}));
     let mut annule = false;
     let premier = if choisis.is_empty() {
         let mut f = |p: &str| {
+            if p == ATTENTE_IA {
+                return sur_phrase(PHRASE_ATTENTE_IA); // dite, mais pas comptée dans la réponse
+            }
             if pretend_agir(p, false) || ecrit_un_outil(p, &connus) {
                 menti = true;
                 return false;
@@ -913,9 +1014,10 @@ un outil pour cette page ou cette appli."}));
             dit.push_str(p);
             true
         };
-        ia::discuter(&requete(&messages, &[], 300, action, reg), Some(&mut f as &mut dyn FnMut(&str) -> bool))
+        discuter_avec_delais(&requete(&messages, &[], 300, action, reg), true, delais_de(reg), ia::a_un_modele_rapide(), appel_reel(), &mut f)
     } else {
-        ia::discuter(&requete(&messages, &choisis, 300, action, reg), None)
+        let mut g = |p: &str| p != ATTENTE_IA || sur_phrase(PHRASE_ATTENTE_IA);
+        discuter_avec_delais(&requete(&messages, &choisis, 300, action, reg), false, delais_de(reg), ia::a_un_modele_rapide(), appel_reel(), &mut g)
     };
     let r = match premier {
         Ok(r) => r,
@@ -1091,6 +1193,9 @@ la réponse, dis-le simplement.",
     let connus: Vec<String> = appels.iter().map(|a| a.0.clone()).collect();
     let (mut dit, mut arrete) = (String::new(), false);
     let mut f = |p: &str| {
+        if p == ATTENTE_IA {
+            return sur_phrase(PHRASE_ATTENTE_IA);
+        }
         if ecrit_un_outil(p, &connus) {
             return true; // jamais lu à voix haute
         }
@@ -1104,7 +1209,7 @@ la réponse, dis-le simplement.",
         dit.push_str(p);
         true
     };
-    let r = ia::discuter(&requete(&messages, &[], 400, false, reg), Some(&mut f as &mut dyn FnMut(&str) -> bool));
+    let r = discuter_avec_delais(&requete(&messages, &[], 400, false, reg), true, delais_de(reg), ia::a_un_modele_rapide(), appel_reel(), &mut f);
     let secours = || resultats.iter().map(|r| r.dire.trim()).filter(|t| !t.is_empty()).collect::<Vec<_>>().join(" ");
     match r {
         Ok(_) if arrete || !dit.is_empty() => {
@@ -1252,6 +1357,66 @@ mod tests {
         assert!(dit_ne_pas_savoir("desole je ne sais pas encore faire ca"));
         assert!(plusieurs_ordres("ouvre chrome et mets un minuteur") && !plusieurs_ordres("ouvre chrome"));
         assert!(est_oubli("oublie tout") && !est_oubli("oublie ce fichier"));
+    }
+
+    fn faux_appel(delai: Duration) -> std::sync::Arc<AppelIa> {
+        // un service lent : répond après `delai`, et dit quel modèle l'a servi (rapide ou non)
+        std::sync::Arc::new(move |r, _| {
+            std::thread::sleep(delai);
+            Ok(ia::Retour { contenu: if r.rapide { "reponse rapide".into() } else { "reponse principale".into() }, appels: Vec::new() })
+        })
+    }
+
+    fn req() -> Requete {
+        requete(&[], &[], 10, false, &Reglages::default())
+    }
+
+    #[test]
+    fn ia_lente_je_reflechis_encore_puis_repli_sur_le_modele_rapide() {
+        let mut dit = Vec::new();
+        let mut f = |p: &str| {
+            dit.push(p.to_string());
+            true
+        };
+        let d = (Duration::from_millis(60), Duration::from_millis(200));
+        let debut = Instant::now();
+        let r = discuter_avec_delais(&req(), false, d, true, faux_appel(Duration::from_millis(400)), &mut f).ok().unwrap();
+        // le principal met 400 ms : abandonné à 200 ms, le « rapide » (aussi lent ici) répond ensuite
+        assert_eq!(r.contenu, "reponse rapide");
+        assert_eq!(dit, vec![ATTENTE_IA.to_string()], "« je réfléchis encore » dit une seule fois");
+        assert!(debut.elapsed() >= Duration::from_millis(550) && debut.elapsed() < Duration::from_millis(900));
+    }
+
+    #[test]
+    fn ia_rapide_rien_a_dire_ni_a_abandonner() {
+        let mut dit = 0;
+        let mut f = |_: &str| {
+            dit += 1;
+            true
+        };
+        let d = (Duration::from_millis(200), Duration::from_millis(500));
+        let r = discuter_avec_delais(&req(), false, d, true, faux_appel(Duration::from_millis(20)), &mut f).ok().unwrap();
+        assert_eq!(r.contenu, "reponse principale");
+        assert_eq!(dit, 0);
+    }
+
+    #[test]
+    fn sans_modele_rapide_ou_delai_nul_on_attend_sans_abandonner() {
+        let mut f = |_: &str| true;
+        let d = (Duration::from_millis(30), Duration::from_millis(100));
+        let r = discuter_avec_delais(&req(), false, d, false, faux_appel(Duration::from_millis(250)), &mut f).ok().unwrap();
+        assert_eq!(r.contenu, "reponse principale", "pas de modèle rapide : se replier ne servirait à rien");
+        let d0 = (Duration::ZERO, Duration::ZERO);
+        let r = discuter_avec_delais(&req(), false, d0, true, faux_appel(Duration::from_millis(150)), &mut f).ok().unwrap();
+        assert_eq!(r.contenu, "reponse principale", "délais à 0 : désactivés");
+    }
+
+    #[test]
+    fn les_delais_se_reglent_dans_la_config() {
+        let d = Reglages::default();
+        assert_eq!((d.delai_attente_s, d.delai_repli_s), (4.0, 13.0));
+        let r = Reglages::depuis_json(&json!({"delai_attente_s": 2.5, "delai_repli_s": 9})).unwrap();
+        assert_eq!(delais_de(&r), (Duration::from_millis(2500), Duration::from_secs(9)));
     }
 
     #[test]

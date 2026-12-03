@@ -92,6 +92,10 @@ contexte = 8192
 garder_en_memoire = "30m"
 # Créativité : 0 = sérieux et prévisible, 1 = fantaisiste.
 temperature = 0.4
+# Délais de l'IA (secondes, 0 = désactivé) : sans rien de sa part après le premier, Jarvis dit « je réfléchis
+# encore » ; après le second, il abandonne ce modèle et se replie sur le modèle rapide (s'il y en a un).
+delai_attente_s = 4
+delai_repli_s = 13
 
 [conversation]
 # En mode « ultra performant » (grande application › Paramètres › Mode de l'IA), la barre prend toute seule le gros
