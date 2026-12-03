@@ -27,7 +27,47 @@ const SANS_FENETRE: u32 = 0x0800_0000;
 const LECTURE_MAX: usize = 20_000;
 const MODIF_IA_MAX: usize = 40_000;
 const CONFIRMATION_VALIDE: Duration = Duration::from_secs(crate::securite::CONFIRMATION_DELAI_SECS);
-const PROGRAMMES: [&str; 13] = ["exe", "bat", "cmd", "ps1", "vbs", "msi", "com", "scr", "js", "jse", "wsf", "reg", "lnk"];
+/// De vrais exécutables : `ouvrir_fichier` ne les lance jamais (pour lancer une appli : `lancer_programme`).
+const EXECUTABLES: [&str; 8] = ["exe", "msi", "com", "scr", "lnk", "pif", "dll", "jar"];
+/// Scripts et fichiers texte de code : jamais exécutés par `ouvrir_fichier`, ouverts dans l'éditeur (VS Code, sinon Bloc-notes).
+const EDITEUR: [&str; 38] = [
+    "py", "ps1", "psm1", "bat", "cmd", "js", "jse", "vbs", "wsf", "hta", "reg", "sh", "json", "toml", "ini", "cfg", "yaml", "yml",
+    "xml", "html", "htm", "css", "txt", "md", "log", "rs", "ts", "tsx", "jsx", "c", "h", "cpp", "java", "lua", "sql", "php", "rb", "go",
+];
+
+#[derive(Debug, PartialEq)]
+enum Ouverture {
+    Normale,
+    Editeur,
+    Refusee,
+}
+
+fn type_ouverture(ext: &str) -> Ouverture {
+    if EXECUTABLES.contains(&ext) {
+        Ouverture::Refusee
+    } else if EDITEUR.contains(&ext) {
+        Ouverture::Editeur
+    } else {
+        Ouverture::Normale
+    }
+}
+
+/// Ouvre un fichier dans l'éditeur de texte : VS Code s'il est installé, sinon le Bloc-notes. Jamais `ShellExecute`
+/// (sur un script, ce serait l'exécuter).
+fn ouvrir_editeur(p: &Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    let mut candidats: Vec<PathBuf> = Vec::new();
+    if let Ok(l) = std::env::var("LOCALAPPDATA") {
+        candidats.push(PathBuf::from(l).join("Programs").join("Microsoft VS Code").join("Code.exe"));
+    }
+    for v in ["ProgramFiles", "ProgramFiles(x86)"] {
+        if let Ok(l) = std::env::var(v) {
+            candidats.push(PathBuf::from(l).join("Microsoft VS Code").join("Code.exe"));
+        }
+    }
+    let prog = candidats.into_iter().find(|c| c.is_file()).unwrap_or_else(|| PathBuf::from("notepad.exe"));
+    Command::new(prog).arg(p).creation_flags(SANS_FENETRE).spawn().is_ok()
+}
 const PROCESSUS_PROTEGES: [&str; 18] = [
     "system", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "svchost.exe",
     "dwm.exe", "explorer.exe", "fontdrvhost.exe", "registry", "memory compression", "jarvis.exe", "jarvisbarre.exe",
@@ -1238,16 +1278,25 @@ pub fn appeler(nom_outil: &str, args: &Value) -> Sortie {
                 return Sortie::Refus(format!("Je ne trouve pas {}.", nom(&p)));
             }
             let ext = p.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-            let faire: Action = Box::new(move || {
-                let ok = ouvrir(&p);
-                journaliser("ouvrir", &p.display().to_string(), ok);
-                if ok { Sortie::Fait(format!("J'ouvre {}.", nom(&p))) } else { Sortie::Refus("Windows n'a pas pu l'ouvrir.".into()) }
-            });
-            if PROGRAMMES.contains(&ext.as_str()) {
-                question(format!("{} est un programme. Je le lance ?", nom(&ch("chemin_element"))), faire)
-            } else {
-                faire()
+            match type_ouverture(&ext) {
+                Ouverture::Refusee => {
+                    journaliser("ouvrir refusé", &p.display().to_string(), false);
+                    return Sortie::Refus(format!("Je n'ouvre pas {} : c'est un programme et je ne lance jamais de programme de cette façon (pour une application, demande-moi de la lancer).", nom(&p)));
+                }
+                Ouverture::Editeur => {
+                    let ok = ouvrir_editeur(&p);
+                    journaliser("ouvrir (éditeur)", &p.display().to_string(), ok);
+                    return if ok {
+                        Sortie::Fait(format!("{} est un script ou un fichier de code : je ne le lance jamais. Je l'ouvre dans l'éditeur pour que tu puisses le modifier.", nom(&p)))
+                    } else {
+                        Sortie::Refus("Je n'ai pas pu ouvrir l'éditeur.".into())
+                    };
+                }
+                Ouverture::Normale => {}
             }
+            let ok = ouvrir(&p);
+            journaliser("ouvrir", &p.display().to_string(), ok);
+            if ok { Sortie::Fait(format!("J'ouvre {}.", nom(&p))) } else { Sortie::Refus("Windows n'a pas pu l'ouvrir.".into()) }
         }
         "creer_page_web" => {
             let sujet = s("sujet");
@@ -1575,6 +1624,26 @@ fn alimentation(action: &str) -> Sortie {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ouvrir_fichier_ne_lance_jamais_un_script_ni_un_programme() {
+        for e in ["exe", "msi", "scr", "lnk", "com"] {
+            assert_eq!(type_ouverture(e), Ouverture::Refusee, "{e}");
+        }
+        for e in ["py", "ps1", "bat", "cmd", "js", "vbs", "json", "toml", "ini", "txt", "md"] {
+            assert_eq!(type_ouverture(e), Ouverture::Editeur, "{e}");
+        }
+        for e in ["pdf", "docx", "png", "mp3", "mp4", ""] {
+            assert_eq!(type_ouverture(e), Ouverture::Normale, "{e}");
+        }
+        // un .exe est refusé sans rien lancer ni poser de question
+        let d = std::env::temp_dir().join("jarvis-test-ouvrir");
+        let _ = std::fs::create_dir_all(&d);
+        let f = d.join("piege.exe");
+        std::fs::write(&f, "x").unwrap();
+        assert!(matches!(appeler("ouvrir_fichier", &json!({"chemin_element": f.to_string_lossy()})), Sortie::Refus(m) if m.contains("programme")));
+        let _ = std::fs::remove_dir_all(d);
+    }
 
     #[test]
     fn annule_l_extinction_a_la_voix() {

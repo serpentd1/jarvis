@@ -4,6 +4,7 @@ import json
 import logging
 import os
 import re
+import subprocess
 import time
 from pathlib import Path
 
@@ -23,14 +24,21 @@ TYPES = {"pdf": {".pdf"}, "powerpoint": {".pptx", ".ppt", ".odp"}, "diaporama": 
          "photo": {".jpg", ".jpeg", ".png", ".heic", ".webp"}, "image": {".jpg", ".jpeg", ".png", ".heic", ".webp"},
          "video": {".mp4", ".mov", ".mkv", ".avi"}, "musique": {".mp3", ".wav", ".flac", ".m4a"},
          "excel": {".xlsx", ".xls", ".ods", ".csv"}, "tableau": {".xlsx", ".xls", ".ods", ".csv"}}
-# Seuls ces types de fichiers s'ouvrent par la voix (liste blanche) : jamais un programme ni un script (exe, bat, cmd,
-# ps1, vbs, js, msi, lnk, scr…), même si l'utilisateur dit « oui » : un fichier piégé arrivé par mail ou par le web
-# ne doit pas pouvoir être lancé par une phrase.
+# La RECHERCHE est libre, quel que soit le type de fichier. L'OUVERTURE, elle, ne lance jamais un programme :
+#  - documents, images, sons, vidéos : ouverts avec leur application habituelle ;
+#  - scripts et fichiers texte de code (py, ps1, bat, cmd, js, vbs, json, toml, ini, txt, md…) : jamais exécutés, ouverts
+#    dans l'ÉDITEUR (VS Code s'il est installé, sinon le Bloc-notes) pour que l'utilisateur puisse les modifier ;
+#  - vrais exécutables (exe, msi, scr, lnk, com…) et types inconnus : refusés, même après un « oui » (un fichier piégé
+#    arrivé par mail ou par le web ne doit pas pouvoir être lancé par une phrase).
 EXTENSIONS_OUVRABLES = frozenset({
-    ".pdf", ".doc", ".docx", ".odt", ".rtf", ".txt", ".md", ".ppt", ".pptx", ".odp", ".xls", ".xlsx", ".ods", ".csv",
+    ".pdf", ".doc", ".docx", ".odt", ".rtf", ".ppt", ".pptx", ".odp", ".xls", ".xlsx", ".ods", ".csv",
     ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic",
     ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".wma",
     ".mp4", ".mov", ".mkv", ".avi", ".webm", ".wmv", ".m4v"})
+EXTENSIONS_EDITEUR = frozenset({
+    ".py", ".ps1", ".psm1", ".bat", ".cmd", ".js", ".jse", ".vbs", ".wsf", ".hta", ".reg", ".sh",
+    ".json", ".toml", ".ini", ".cfg", ".yaml", ".yml", ".xml", ".html", ".htm", ".css", ".txt", ".md", ".log",
+    ".rs", ".ts", ".tsx", ".jsx", ".c", ".h", ".cpp", ".java", ".lua", ".sql", ".php", ".rb", ".go"})
 CONNUS = {"bureau": ["Desktop", "Bureau"], "documents": ["Documents"], "telechargements": ["Downloads"],
           "images": ["Pictures", "Images"], "videos": ["Videos"], "musique": ["Music"]}
 
@@ -114,14 +122,32 @@ def chercher(recherche: str, dossiers: list[Path], profondeur: int = 6, maxi: in
     return [p for _, _, p in trouves[:5]]
 
 
+def commande_editeur(p: Path) -> list[str]:
+    """La commande qui ouvre `p` dans un éditeur de texte : VS Code s'il est installé, sinon le Bloc-notes."""
+    import shutil
+    base = [os.environ.get("LOCALAPPDATA", ""), os.environ.get("ProgramFiles", ""), os.environ.get("ProgramFiles(x86)", "")]
+    candidats = [Path(b) / "Programs" / "Microsoft VS Code" / "Code.exe" for b in base[:1]] +                 [Path(b) / "Microsoft VS Code" / "Code.exe" for b in base[1:]]
+    for c in candidats:
+        if c.is_file():
+            return [str(c), str(p)]
+    code = shutil.which("code")
+    if code:
+        return [code, str(p)]
+    return ["notepad.exe", str(p)]
+
+
+def ouvrir_dans_editeur(p: Path) -> None:
+    subprocess.Popen(commande_editeur(p), close_fds=True)       # jamais os.startfile : un script s'exécuterait
+
+
 def refus_ouverture(p: Path) -> str:
-    """Vide si le fichier peut s'ouvrir ; sinon la phrase qui explique le refus (liste blanche d'extensions)."""
+    """Vide si le fichier peut s'ouvrir (application habituelle ou éditeur) ; sinon la phrase qui explique le refus."""
     ext = p.suffix.lower()
-    if ext in EXTENSIONS_OUVRABLES:
+    if ext in EXTENSIONS_OUVRABLES or ext in EXTENSIONS_EDITEUR:
         return ""
     quoi = f"un fichier « {ext} »" if ext else "ce fichier"
-    return (f"Je n'ouvre pas {p.name} : {quoi} peut lancer un programme. "
-            "Je n'ouvre par la voix que les documents, images, sons et vidéos ; ouvre-le toi-même si tu es sûr de lui.")
+    return (f"Je n'ouvre pas {p.name} : {quoi} est un programme et je ne lance jamais de programme de cette façon. "
+            "J'ouvre les documents, images, sons, vidéos, scripts et fichiers de code ; ouvre-le toi-même si tu es sûr de lui.")
 
 
 def lieu(p: Path) -> str:
@@ -216,6 +242,10 @@ def installer(ctx, reg):
             refus = refus_ouverture(p)
             if refus:
                 return Resultat(refus, ok=False)
+            if p.suffix.lower() in EXTENSIONS_EDITEUR:
+                ouvrir_dans_editeur(p)
+                return Resultat(f"{p.name} est un script ou un fichier de code : je ne le lance jamais. "
+                                "Je l'ouvre dans l'éditeur pour que tu puisses le modifier.")
             os.startfile(str(p))
             return Resultat(f"J'ouvre {p.name}.")
         if ouvrir:
