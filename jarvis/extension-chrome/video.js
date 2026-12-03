@@ -1,4 +1,6 @@
 // Tourne dans chaque page : contrôle la vidéo de la page quand Jarvis le demande.
+if (!window.__jarvisVideo) {
+window.__jarvisVideo = true; // injecté à la demande : une seule écoute par page
 chrome.runtime.onMessage.addListener((m, _expediteur, repondre) => {
   if (!m || m.type !== "video") return;
   const v = choisirVideo();
@@ -25,6 +27,7 @@ chrome.runtime.onMessage.addListener((m, _expediteur, repondre) => {
   repondre({ ok: true, titre: document.title, temps: Math.round(v.currentTime), duree: Math.round(v.duration || 0),
              pause: v.paused, vitesse: v.playbackRate });
 });
+}
 
 function choisirVideo() {
   const videos = [...document.querySelectorAll("video")].filter((v) => v.readyState > 0);

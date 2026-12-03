@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="fr"><head><meta charset="utf-8"><title>Jarvis — options</title>
+<style>body{font:14px system-ui;max-width:640px;margin:24px auto;padding:0 12px}textarea{width:100%;height:140px}button{margin:6px 0;padding:6px 12px}code{background:#eee;padding:0 3px}</style></head>
+<body>
+<h2>Sites exclus</h2>
+<p>Sur ces sites, l'extension ne lit rien et n'envoie rien à Jarvis (liste d'onglets, texte, capture, vidéo). Une adresse par ligne (ex. <code>mabanque.fr</code>). Les banques, PayPal et webmails courants sont déjà exclus.</p>
+<textarea id="liste" placeholder="exemple.fr"></textarea><br>
+<button id="enregistrer">Enregistrer</button> <span id="etat"></span>
+<details><summary>Déjà exclus par défaut</summary><p id="defaut"></p></details>
+<h2>Contrôle des vidéos sur tous les sites</h2>
+<p>Pour « pause », « vitesse », « avance de 10 secondes »… sans cliquer sur l'icône de l'extension, Chrome doit te laisser agir sur tous les sites. Sans cette autorisation, clique sur l'icône Jarvis dans l'onglet voulu.</p>
+<button id="autoriser">Autoriser</button> <button id="retirer">Retirer l'autorisation</button> <span id="etat2"></span>
+<script src="exclusions.js"></script><script src="options.js"></script>
+</body></html>

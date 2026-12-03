@@ -1,15 +1,16 @@
 {
   "manifest_version": 3,
   "name": "Jarvis — pont Chrome",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Relie Chrome à l'assistant vocal Jarvis (sur ton PC) : vidéos (pause, vitesse, avancer…), onglets (aller, fermer, doublons, lire, capture) et messages privés Discord.",
-  "permissions": ["tabs", "alarms", "scripting"],
-  "host_permissions": ["http://127.0.0.1/*", "<all_urls>"],
+  "permissions": ["tabs", "alarms", "scripting", "activeTab", "storage"],
+  "host_permissions": ["http://127.0.0.1/*", "https://discord.com/*"],
+  "optional_host_permissions": ["<all_urls>"],
+  "options_page": "options.html",
   "background": { "service_worker": "background.js" },
   "content_scripts": [
     { "matches": ["https://discord.com/*"], "js": ["discord-page.js"], "world": "MAIN", "run_at": "document_start" },
-    { "matches": ["https://discord.com/*"], "js": ["discord.js"], "run_at": "document_idle" },
-    { "matches": ["<all_urls>"], "js": ["video.js"], "run_at": "document_idle" }
+    { "matches": ["https://discord.com/*"], "js": ["discord.js"], "run_at": "document_idle" }
   ],
   "icons": { "16": "icone-16.png", "48": "icone-48.png", "128": "icone-128.png" },
   "action": { "default_title": "Jarvis", "default_icon": { "16": "icone-16.png", "48": "icone-48.png" } }
