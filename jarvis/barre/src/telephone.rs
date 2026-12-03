@@ -337,6 +337,31 @@ fn attendre(depuis: u64, max: Duration) -> (Vec<Value>, u64) {
     }
 }
 
+/// Filet de sécurité côté PC : cache les codes à usage unique (2FA, OTP, SMS de vérification) d'un texte.
+/// Le téléphone le fait déjà avant l'envoi ; ici on rattrape un vieux téléphone ou « Mobile connecté ».
+/// Règle : 4 à 8 chiffres (ou « 123 456 ») à moins de 60 caractères de « code », « vérification »,
+/// « OTP », « 2FA », « sécurité », « mot de passe »… deviennent « •••••• ».
+pub fn masquer_codes(texte: &str) -> String {
+    use std::sync::OnceLock;
+    static CHIFFRES: OnceLock<regex::Regex> = OnceLock::new();
+    let re = CHIFFRES.get_or_init(|| regex::Regex::new(r"\b\d{4,8}\b|\b\d{3}[ -]\d{3}\b").expect("regex codes"));
+    const MOTS: [&str; 8] = ["code", "verification", "otp", "2fa", "securite", "mot de passe", "password", "one-time"];
+    let mut sortie = String::with_capacity(texte.len());
+    let mut fin = 0;
+    for m in re.find_iter(texte) {
+        let avant: String = texte[..m.start()].chars().rev().take(60).collect::<Vec<_>>().into_iter().rev().collect();
+        let apres: String = texte[m.end()..].chars().take(60).collect();
+        let voisinage = crate::pouvoirs::sans_accents(&format!("{avant} {apres}")).to_lowercase();
+        if MOTS.iter().any(|k| voisinage.contains(k)) {
+            sortie.push_str(&texte[fin..m.start()]);
+            sortie.push_str("••••••");
+            fin = m.end();
+        }
+    }
+    sortie.push_str(&texte[fin..]);
+    sortie
+}
+
 /// Notification Android -> élément « téléphone » de l'île (même chemin que « Mobile connecté »).
 pub fn notif_vers_item(j: &Value) -> Option<crate::data::PhoneItem> {
     let s = |k: &str| j[k].as_str().unwrap_or("").trim().to_string();
@@ -636,6 +661,16 @@ mod tests {
         assert!(est_important(&it("appli", "Tom", "yo", "Discord"), &["tom".into()]));
         assert!(!est_important(&it("appli", "Tom", "yo", "Discord"), &[]));
         assert!(est_important(&it("appel", "Inconnu", "Appel manqué", ""), &[]));
+    }
+
+    #[test]
+    fn codes_a_usage_unique_masques() {
+        assert_eq!(masquer_codes("Votre code de vérification est 483920"), "Votre code de vérification est ••••••");
+        assert_eq!(masquer_codes("483 920 : code de sécurité Google"), "•••••• : code de sécurité Google");
+        assert_eq!(masquer_codes("Your OTP is 1234, valid 5 min"), "Your OTP is ••••••, valid 5 min");
+        // sans mot-clé proche : rien ne bouge (numéro de colis, heure...)
+        assert_eq!(masquer_codes("Colis 123456 livré à 14h"), "Colis 123456 livré à 14h");
+        assert_eq!(masquer_codes("Salut, à 18 h ?"), "Salut, à 18 h ?");
     }
 
     #[test]

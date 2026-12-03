@@ -3623,6 +3623,9 @@ impl App {
     /// Notification du téléphone : gardée (30 dernières), bulle pour les appels et SMS récents.
     /// Le contenu n'est jamais écrit dans givre.log (codes de vérification).
     fn on_phone(&mut self, mut p: data::PhoneItem) {
+        // filet de sécurité : jamais de code 2FA/OTP en clair dans l'île, l'historique ou l'IA
+        p.from = telephone::masquer_codes(&p.from);
+        p.text = telephone::masquer_codes(&p.text);
         telephone::memoriser(&p);
         p.from = sys::clean(&p.from);
         p.text = sys::clean(&p.text);
