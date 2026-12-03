@@ -30,7 +30,7 @@ use crate::securite;
 
 /// Nombre maximum d'outils proposés à l'IA pour une question.
 /// Une question « tu confirmes ? » reste valable ce temps-là.
-const ATTENTE_VALIDE: Duration = Duration::from_secs(180);
+const ATTENTE_VALIDE: Duration = Duration::from_secs(securite::CONFIRMATION_DELAI_SECS);
 
 // ───────────────────────── réglages et état ─────────────────────────
 
@@ -162,20 +162,10 @@ pub fn enlever_mot_activation(texte: &str) -> String {
         .to_string()
 }
 
+/// Un « oui » explicite (« oui », « oui vas-y », « confirme »). Tout le reste (« d'accord », « ok », un autre sujet,
+/// le silence) est un refus : voir securite::est_oui_explicite.
 fn est_oui(n: &str) -> bool {
-    static R: OnceLock<Regex> = OnceLock::new();
-    static ORDRE: OnceLock<Regex> = OnceLock::new();
-    // « Exécute-la », « Lance-le » : un oui, mais seulement si la phrase s'arrête là (« lance le minuteur » est un autre ordre)
-    if re(&ORDRE, r"^(?:execute|lance|envoie|fais)(?: la| le| les| ca)?(?: stp| s'il te plait)?$").is_match(n) {
-        return true;
-    }
-    re(&R, r"^(?:(?:tu as|t'as|je te donne) (?:mon accord|mon autorisation|l'autorisation)|je t'autorise|j'autorise|autorise|j'accepte|accepte|affirmatif)\b").is_match(n)
-        || est_oui_simple(n)
-}
-
-fn est_oui_simple(n: &str) -> bool {
-    static R: OnceLock<Regex> = OnceLock::new();
-    re(&R, r"^(oui|ouais|ouai|wesh|vas y|ok|okay|d'accord|daccord|envoie|envoie le|envoie la|confirme|je confirme|c'est bon|go|let's go|yes|yep|carrement|bien sur|exactement|exact|parfait|ca marche|fais le|fais la|tres bien|bien|super|nickel|top|cool|genial|valide|c'est ca|c'est parti|absolument|evidemment|grave|bah oui|ben oui)\b").is_match(n)
+    securite::est_oui_explicite(n)
 }
 
 fn est_non(n: &str) -> bool {
@@ -686,25 +676,30 @@ pub fn repondre(d: Demande, sur_phrase: &mut dyn FnMut(&str) -> bool) -> Rep {
         pilotage::demander_arret();
     }
 
-    // 1. réponse à une question oui / non
-    if let Some(a) = avec(|e| e.attente.take()).filter(|a| a.quand.elapsed() < ATTENTE_VALIDE) {
-        let (oui, non) = (est_oui(&n), est_non(&n));
-        if oui || non {
-            let r = match (&a.cote, oui) {
-                (Cote::Rust(id), _) => res_sortie(pouvoirs::confirmer(*id, oui)),
-                (Cote::Python(id), true) => jarvis_link::post("/cerveau/confirmer", json!({"id": id}), 330).map(|v| res_python(&v)).unwrap_or(Res { dire: "Désolé, ça n'a pas marché.".into(), ..Default::default() }),
-                (Cote::Python(_), false) => Res { dire: a.annuler.clone(), ..Default::default() },
+    // 1. réponse à une question oui / non : seul un « oui » explicite, dans les 30 s, exécute l'action
+    if let Some(a) = avec(|e| e.attente.take()) {
+        let expiree = a.quand.elapsed() >= ATTENTE_VALIDE;
+        let oui = est_oui(&n);
+        if oui && !expiree {
+            let r = match &a.cote {
+                Cote::Rust(id) => res_sortie(pouvoirs::confirmer(*id, true)),
+                Cote::Python(id) => jarvis_link::post("/cerveau/confirmer", json!({"id": id}), 330).map(|v| res_python(&v)).unwrap_or(Res { dire: "Désolé, ça n'a pas marché.".into(), ..Default::default() }),
             };
             return fin(&reg, &d, &texte, r.dire.clone(), vec![r], String::new(), &[]);
         }
-        // Un ou deux mots, ni oui ni non (« Loss » au lieu de « oui ») : souvent un « oui » mal entendu.
-        // On garde la question et on la repose, au lieu de l'oublier.
-        if n.split(' ').count() <= 2 && !est_action(&n) && !est_oubli(&n) && !matches!(n.as_str(), "merci" | "merci beaucoup") {
-            avec(|e| e.attente = Some(Attente { quand: Instant::now(), ..a }));
-            return rep("Je n'ai pas bien entendu : c'est oui ou non ?", true);
-        }
+        // non, réponse ambiguë, autre sujet ou trop tard : la question est abandonnée, rien n'est exécuté
         if let Cote::Rust(id) = a.cote {
-            let _ = pouvoirs::confirmer(id, false); // autre sujet : la question est oubliée
+            let _ = pouvoirs::confirmer(id, false);
+        }
+        if oui {
+            return rep("J'ai attendu trop longtemps : redemande-moi.", false);
+        }
+        if est_non(&n) {
+            return fin(&reg, &d, &texte, a.annuler.clone(), vec![Res { dire: a.annuler.clone(), ..Default::default() }], String::new(), &[]);
+        }
+        // un ou deux mots qui ne sont pas un « oui » clair (« d'accord », « ok ») : refus, pas de deuxième chance
+        if n.split(' ').count() <= 2 && !est_action(&n) && !est_oubli(&n) && !matches!(n.as_str(), "merci" | "merci beaucoup") {
+            return rep("Ce n'était pas un oui clair : j'annule, je ne touche à rien. Redis-moi la demande si tu veux toujours.", true);
         }
     }
 
@@ -1227,7 +1222,7 @@ mod tests {
 
     #[test]
     fn oui_non_action_et_mensonge() {
-        assert!(est_oui("oui vas y") && est_oui("d'accord") && !est_oui("ouvre chrome"));
+        assert!(est_oui("oui vas y") && est_oui("confirme") && !est_oui("d'accord") && !est_oui("ok") && !est_oui("ouvre chrome"));
         assert!(est_non("non merci") && est_non("annule") && !est_non("nouveau fichier"));
         assert!(est_action("lance discord") && est_action("fais sonner mon telephone"));
         assert!(!est_action("quel temps fait il demain"));
@@ -1247,10 +1242,13 @@ mod tests {
         for p in ["execute la", "vas y mets la dans powershell", "va sur vinted", "utilise powershell", "fais le", "tu as mon autorisation"] {
             assert!(est_action(p), "{p}");
         }
-        for p in ["tu as mon autorisation", "je t'autorise", "execute la", "lance le", "oui vas y"] {
+        for p in ["oui", "oui vas y", "oui je confirme", "confirme"] {
             assert!(est_oui(p), "{p}");
         }
-        assert!(!est_oui("lance le minuteur") && !est_oui("execute la commande dir"));
+        // ambigus : refus
+        for p in ["tu as mon autorisation", "je t'autorise", "execute la", "lance le", "d'accord", "ok", "go", "bien sur", "lance le minuteur", "execute la commande dir"] {
+            assert!(!est_oui(p), "{p}");
+        }
         assert!(dit_ne_pas_savoir("desole je ne sais pas encore faire ca"));
         assert!(plusieurs_ordres("ouvre chrome et mets un minuteur") && !plusieurs_ordres("ouvre chrome"));
         assert!(est_oubli("oublie tout") && !est_oubli("oublie ce fichier"));

@@ -2524,9 +2524,10 @@ impl App {
         // réponse à « tu confirmes ? » d'un pouvoir sur le PC (fichier, PowerShell…) : oui / non
         if let Some(id) = self.pc_confirm.take() {
             let n = pouvoirs::sans_accents(&q).to_lowercase();
-            let n = n.trim_matches(|c: char| !c.is_alphanumeric());
-            let mot = n.split(|c: char| !c.is_alphanumeric() && c != '\'').next().unwrap_or("");
-            let oui = matches!(mot, "oui" | "ouais" | "ok" | "okay" | "vas" | "go" | "yes" | "confirme" | "valide" | "d'accord" | "daccord" | "carrement" | "parfait");
+            let n: String = n.chars().map(|c| if c.is_alphanumeric() || c == '\'' { c } else { ' ' }).collect();
+            let mot = n.split_whitespace().next().unwrap_or("");
+            // seul un « oui » explicite confirme ; « d'accord », « ok »… sont des refus
+            let oui = securite::est_oui_explicite(&n);
             let non = matches!(mot, "non" | "nan" | "annule" | "stop" | "laisse" | "attends" | "no");
             if oui || non {
                 self.chat.log.push((q, String::new()));

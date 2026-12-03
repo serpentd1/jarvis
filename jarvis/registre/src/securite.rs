@@ -31,6 +31,41 @@ pub fn source_interactive(source: &str) -> bool {
     matches!(source, "voix" | "ile" | "texte" | "telephone" | "")
 }
 
+/// Délai pendant lequel une question de confirmation reste valable (secondes) : passé ce délai, c'est un refus.
+pub const CONFIRMATION_DELAI_SECS: u64 = 30;
+
+/// Identifiant aléatoire (imprévisible, entre 2^40 et 2^52 : sans perte dans le JSON) d'une question de confirmation.
+pub fn id_aleatoire() -> u64 {
+    let mut o = [0u8; 8];
+    // SAFETY: tampon valide de 8 octets ; 2 = BCRYPT_USE_SYSTEM_PREFERRED_RNG (pas de handle d'algorithme)
+    let etat = unsafe { windows_sys::Win32::Security::Cryptography::BCryptGenRandom(std::ptr::null_mut(), o.as_mut_ptr(), 8, 2) };
+    let mut x = u64::from_le_bytes(o);
+    if etat != 0 {
+        // secours (ne devrait jamais arriver) : horloge + adresse, mélangées
+        let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos() as u64).unwrap_or(1);
+        x = t ^ (&o as *const _ as u64).rotate_left(17);
+    }
+    (x & ((1 << 52) - 1)) | (1 << 40)
+}
+
+/// Un « oui » explicite, et seulement lui : « oui », « oui vas-y », « oui je confirme », « confirme »…
+/// `n` est le texte normalisé (minuscules, sans accents). « d'accord », « ok », « go », « bien », un silence ou
+/// une phrase qui contient autre chose sont des refus.
+pub fn est_oui_explicite(n: &str) -> bool {
+    const APRES_OUI: [&str; 12] = [
+        "vas y", "je confirme", "confirme", "fais le", "fais la", "envoie", "envoie le", "envoie la", "c'est bon",
+        "vas y confirme", "vas y fais le", "vas y envoie",
+    ];
+    const SEUL: [&str; 4] = ["confirme", "je confirme", "confirme vas y", "je confirme vas y"];
+    let mut n = n.split_whitespace().collect::<Vec<_>>().join(" ");
+    for politesse in [" s'il te plait", " stp"] {
+        if let Some(debut) = n.strip_suffix(politesse) {
+            n = debut.to_string();
+        }
+    }
+    n == "oui" || n.strip_prefix("oui ").is_some_and(|r| APRES_OUI.contains(&r)) || SEUL.contains(&n.as_str())
+}
+
 pub fn est_sensible(nom: &str) -> bool {
     OUTILS_SENSIBLES.contains(&nom)
 }
@@ -75,6 +110,24 @@ pub fn resume_appel(nom: &str, args: &serde_json::Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn oui_explicite_seulement() {
+        for p in ["oui", "oui vas y", "oui je confirme", "confirme", "je confirme", "oui stp", "oui vas y s'il te plait", " Oui  "] {
+            assert!(est_oui_explicite(&p.trim().to_lowercase()), "{p}");
+        }
+        for p in ["", "d'accord", "ok", "go", "bien", "ouais", "oui mais non", "oui et ouvre chrome", "non", "peut etre", "execute la",
+                  "tu as mon autorisation", "lance le minuteur", "oui oui", "confirme pas"] {
+            assert!(!est_oui_explicite(p), "{p}");
+        }
+    }
+
+    #[test]
+    fn ids_aleatoires() {
+        let ids: std::collections::HashSet<u64> = (0..200).map(|_| id_aleatoire()).collect();
+        assert!(ids.len() >= 199, "pas de répétition");
+        assert!(ids.iter().all(|i| *i >= 1 << 40 && *i < 1 << 52));
+    }
 
     #[test]
     fn enveloppe_non_fiable_sans_evasion() {

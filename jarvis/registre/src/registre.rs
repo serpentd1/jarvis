@@ -10,10 +10,7 @@ use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex, OnceLock};
-
-/// Les identifiants de confirmation du registre Rust commencent ici, pour ne jamais être confondus avec ceux
-/// du registre Python (1, 2, 3…) quand l'hôte fusionne les deux.
-pub const CONFIRMER_BASE: u64 = 1_000_000_000;
+use std::time::{Duration, Instant};
 
 /// Un paramètre d'outil : une description (type « string »), ou un schéma JSON complet.
 pub enum Param {
@@ -169,7 +166,7 @@ pub struct Registre {
     apres_echanges: Vec<Arc<dyn Fn(&str, &str) + Send + Sync>>,
     intercepteurs: Vec<Box<dyn Fn(&str, &str) -> Option<String> + Send + Sync>>,
     fins: Vec<Box<dyn Fn() -> Option<String> + Send + Sync>>,
-    confirmations: Mutex<(u64, HashMap<u64, Confirmation>)>,
+    confirmations: Mutex<HashMap<u64, (Instant, Confirmation)>>,
 }
 
 impl Registre {
@@ -185,7 +182,7 @@ impl Registre {
             apres_echanges: Vec::new(),
             intercepteurs: Vec::new(),
             fins: Vec::new(),
-            confirmations: Mutex::new((0, HashMap::new())),
+            confirmations: Mutex::new(HashMap::new()),
         }
     }
 
@@ -340,12 +337,16 @@ impl Registre {
             d["images"] = json!(r.images);
         }
         if let Some(action) = r.confirmer {
+            // id aléatoire, à usage unique, valable 30 s : la confirmation ne vaut que pour cette action
+            let delai = Duration::from_secs(crate::securite::CONFIRMATION_DELAI_SECS);
             let mut c = self.confirmations.lock().unwrap();
-            c.0 += 1;
-            let n = c.0;
-            c.1.insert(n, action);
-            c.1.retain(|k, _| *k + 20 > n);
-            d["confirmer"] = json!(CONFIRMER_BASE + n);
+            c.retain(|_, (t, _)| t.elapsed() < delai);
+            let mut id = crate::securite::id_aleatoire();
+            while c.contains_key(&id) {
+                id = crate::securite::id_aleatoire();
+            }
+            c.insert(id, (Instant::now(), action));
+            d["confirmer"] = json!(id);
         }
         d
     }
@@ -355,20 +356,15 @@ impl Registre {
         self.json_resultat(self.executer(nom, args))
     }
 
-    /// `POST /cerveau/confirmer` : None si `id` n'est pas un identifiant de ce registre (il appartient au
-    /// Python) ; sinon exécute l'action (ou « Il n'y a plus rien à confirmer. »).
+    /// `POST /cerveau/confirmer` : None si `id` n'est pas une question de ce registre (elle appartient peut-être au
+    /// Python). L'id est à usage unique et expire au bout de 30 s : passé ce délai, l'action est abandonnée.
     pub fn confirmer(&self, id: u64) -> Option<Value> {
-        if id <= CONFIRMER_BASE {
-            return None;
+        let (t, a) = self.confirmations.lock().unwrap().remove(&id)?;
+        if t.elapsed() >= Duration::from_secs(crate::securite::CONFIRMATION_DELAI_SECS) {
+            return Some(json!({"ok": false, "dire": "J'ai attendu trop longtemps : redemande-moi."}));
         }
-        let action = self.confirmations.lock().unwrap().1.remove(&(id - CONFIRMER_BASE));
-        Some(match action {
-            Some(a) => {
-                let r = catch_unwind(AssertUnwindSafe(a)).unwrap_or_else(|_| Resultat::echec("Désolé, ça n'a pas marché."));
-                self.json_resultat(r)
-            }
-            None => json!({"ok": false, "dire": "Il n'y a plus rien à confirmer."}),
-        })
+        let r = catch_unwind(AssertUnwindSafe(a)).unwrap_or_else(|_| Resultat::echec("Désolé, ça n'a pas marché."));
+        Some(self.json_resultat(r))
     }
 
     /// `POST /cerveau/avant` : ce qui passe avant l'IA (intercepteurs, « oublie tout », raccourcis).
@@ -515,10 +511,20 @@ mod tests {
         let r = registre();
         let v = r.executer_json("eteindre", json!({}));
         let id = v["confirmer"].as_u64().unwrap();
-        assert!(id > CONFIRMER_BASE);
+        assert!(id >= 1 << 40, "id aléatoire, pas un compteur");
         assert_eq!(r.confirmer(3), None, "un id du Python n'est pas le notre");
         assert_eq!(r.confirmer(id).unwrap()["dire"], "À plus !");
-        assert_eq!(r.confirmer(id).unwrap()["dire"], "Il n'y a plus rien à confirmer.");
+        assert_eq!(r.confirmer(id), None, "usage unique : la seconde fois, l'action a disparu");
+        // deux questions : deux ids différents, chacun pour son action
+        let (a, b) = (r.executer_json("eteindre", json!({}))["confirmer"].as_u64().unwrap(), r.executer_json("eteindre", json!({}))["confirmer"].as_u64().unwrap());
+        assert_ne!(a, b);
+        // expirée (plus de 30 s) : refus, l'action n'est pas exécutée
+        let vieille = Instant::now().checked_sub(Duration::from_secs(31)).unwrap();
+        let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let r2 = ran.clone();
+        r.confirmations.lock().unwrap().insert(42, (vieille, Box::new(move || { r2.store(true, std::sync::atomic::Ordering::SeqCst); Resultat::dire("fait") })));
+        assert!(r.confirmer(42).unwrap()["dire"].as_str().unwrap().contains("trop longtemps"));
+        assert!(!ran.load(std::sync::atomic::Ordering::SeqCst));
     }
 
     #[test]

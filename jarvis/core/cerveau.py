@@ -28,12 +28,7 @@ log = logging.getLogger("cerveau")
 JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
 MOIS = ["janvier", "février", "mars", "avril", "mai", "juin", "juillet", "août", "septembre", "octobre",
         "novembre", "décembre"]
-OUI = re.compile(r"^(oui|ouais|ouai|wesh|vas y|ok|okay|d'accord|daccord|envoie|envoie le|envoie la|confirme|je confirme|"
-                 r"c'est bon|go|let's go|yes|yep|carrement|bien sur|exactement|exact|parfait|ca marche|fais le|"
-                 r"fais la|tres bien|bien|super|nickel|top|cool|genial|valide|c'est ca|c'est parti|absolument|"
-                 r"evidemment|grave|bah oui|ben oui|(?:tu as|t'as|je te donne) (?:mon accord|mon autorisation|"
-                 r"l'autorisation)|je t'autorise|j'autorise|autorise|j'accepte|accepte|affirmatif)\b"
-                 r"|^(?:execute|lance|envoie|fais)(?: la| le| les| ca)?(?: stp| s'il te plait)?$")
+OUI = securite.OUI                           # « oui » explicite seulement (voir modules/securite.py)
 NON = re.compile(r"^(non|nan|nope|annule|laisse tomber|oublie|stop|pas maintenant|attends|surtout pas|n'envoie pas|"
                  r"non merci|pas du tout|arrete|change)\b")
 # L'IA dit avoir agi… sans avoir appelé d'outil : on ne la laisse pas mentir.
@@ -142,14 +137,14 @@ class Cerveau:
     def __init__(self, cfg: dict, nom: str, registre):
         self.cfg, self.nom, self.reg = cfg, nom, registre
         self.historique = deque(maxlen=2 * int(cfg["historique"]))
-        self.attente = None                       # (action si oui, phrase si non)
+        self.attente = None                       # (action si oui, phrase si non, heure de la question)
         self.verrou = threading.RLock()           # une routine relance le cerveau depuis un de ses outils
         self.coupe = None                         # ce que Jarvis disait quand on lui a coupé la parole
         self.pas_dit = ""                         # … et ce qu'il n'a pas eu le temps de dire (mini-résumé ensuite)
         self._coupe, self._pas_dit = None, ""
         self._annule = threading.Event()          # on lui a coupé la parole : la réponse en cours est abandonnée
         self._flux = None
-        self._confirmations, self._n = {}, 0      # questions oui/non posées par un outil (pour le cerveau Rust)
+        self._confirmations = {}                  # id aléatoire -> (heure, action) : questions posées par un outil (cerveau Rust)
         self._barre_absente = 0.0                 # la barre ne répond pas : on n'insiste pas avant cette heure
 
     # ── public ───────────────────────────────────────────────
@@ -273,20 +268,26 @@ class Cerveau:
         if getattr(r, "images", None):
             d["images"] = list(r.images)
         if r.confirmer:
-            self._n += 1
-            self._confirmations[self._n] = r.confirmer
-            for vieux in [k for k in self._confirmations if k <= self._n - 20]:
+            maintenant = time.monotonic()
+            for vieux in [k for k, (t, _) in self._confirmations.items() if maintenant - t >= securite.CONFIRMATION_DELAI]:
                 del self._confirmations[vieux]
-            d["confirmer"] = self._n
+            id_ = securite.id_aleatoire()
+            while id_ in self._confirmations:
+                id_ = securite.id_aleatoire()
+            self._confirmations[id_] = (maintenant, r.confirmer)
+            d["confirmer"] = id_
         return d
 
     def executer_outil(self, nom: str, args: dict) -> dict:
         return self._resultat(self.reg.executer(nom, args if isinstance(args, dict) else {}))
 
     def confirmer(self, id_: int) -> dict:
-        action = self._confirmations.pop(int(id_), None)
-        if not action:
+        pris = self._confirmations.pop(int(id_), None)      # usage unique
+        if not pris:
             return {"ok": False, "dire": "Il n'y a plus rien à confirmer."}
+        quand, action = pris
+        if time.monotonic() - quand >= securite.CONFIRMATION_DELAI:
+            return {"ok": False, "dire": "J'ai attendu trop longtemps : redemande-moi."}
         return self._resultat(action())
 
     def apres_echange(self, question: str, reponse: str):
@@ -323,13 +324,19 @@ class Cerveau:
             return Reponse("Oui ?", suivi=source == "voix")
 
         if self.attente:                           # réponse à une question oui/non
-            action, si_non = self.attente
+            action, si_non, quand = self.attente
             self.attente = None
+            expiree = time.monotonic() - quand >= securite.CONFIRMATION_DELAI
             if OUI.match(n):
+                if expiree:
+                    return Reponse("J'ai attendu trop longtemps : redemande-moi.")
                 r = action()
                 return self._fin(texte, r.dire)
             if NON.match(n):
                 return self._fin(texte, si_non)
+            if len(n.split()) <= 2 and not expiree and n not in ("merci", "merci beaucoup"):
+                # un « d'accord », un « ok » : pas un oui clair, donc refus (pas de deuxième chance)
+                return Reponse("Ce n'était pas un oui clair : j'annule, je ne touche à rien. Redis-moi la demande si tu veux toujours.")
 
         for intercepteur in self.reg.intercepteurs:    # ex. : une révision de leçon en cours
             dire = intercepteur(texte, n)
@@ -430,7 +437,7 @@ class Cerveau:
         question = next((r for r in resultats if r.confirmer), None)
         phrase = " ".join(r.dire for r in resultats if r.dire).strip()
         if question:
-            self.attente = (question.confirmer, question.annuler)
+            self.attente = (question.confirmer, question.annuler, time.monotonic())
             return self._fin(texte, phrase, suivi=True)
         return self._fin(texte, phrase or contenu or "C'est fait.")
 

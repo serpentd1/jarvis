@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 const SANS_FENETRE: u32 = 0x0800_0000;
 const LECTURE_MAX: usize = 20_000;
 const MODIF_IA_MAX: usize = 40_000;
-const CONFIRMATION_VALIDE: Duration = Duration::from_secs(180);
+const CONFIRMATION_VALIDE: Duration = Duration::from_secs(crate::securite::CONFIRMATION_DELAI_SECS);
 const PROGRAMMES: [&str; 13] = ["exe", "bat", "cmd", "ps1", "vbs", "msi", "com", "scr", "js", "jse", "wsf", "reg", "lnk"];
 const PROCESSUS_PROTEGES: [&str; 18] = [
     "system", "smss.exe", "csrss.exe", "wininit.exe", "winlogon.exe", "services.exe", "lsass.exe", "svchost.exe",
@@ -87,7 +87,6 @@ type Action = Box<dyn FnOnce() -> Sortie + Send>;
 struct Etat {
     cfg: PouvoirsCfg,
     attente: HashMap<u64, (Instant, Action)>,
-    suivant: u64,
 }
 
 static ETAT: Mutex<Option<Etat>> = Mutex::new(None);
@@ -99,7 +98,6 @@ fn avec<R>(f: impl FnOnce(&mut Etat) -> R) -> R {
     let e = g.get_or_insert_with(|| Etat {
         cfg: PouvoirsCfg::default(),
         attente: HashMap::new(),
-        suivant: 0,
     });
     f(e)
 }
@@ -116,9 +114,13 @@ fn cfg() -> PouvoirsCfg {
 fn question(texte: String, action: Action) -> Sortie {
     let id = avec(|e| {
         e.attente.retain(|_, (t, _)| t.elapsed() < CONFIRMATION_VALIDE);
-        e.suivant += 1;
-        e.attente.insert(e.suivant, (Instant::now(), action));
-        e.suivant
+        // id aléatoire, à usage unique : seule la réponse à CETTE question exécute CETTE action
+        let mut id = crate::securite::id_aleatoire();
+        while e.attente.contains_key(&id) {
+            id = crate::securite::id_aleatoire();
+        }
+        e.attente.insert(id, (Instant::now(), action));
+        id
     });
     Sortie::Question(id, texte)
 }
@@ -1568,6 +1570,20 @@ fn alimentation(action: &str) -> Sortie {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn confirmation_id_aleatoire_usage_unique_et_expiration() {
+        let Sortie::Question(a, _) = demander("a ?".into(), Box::new(|| Sortie::Fait("A".into()))) else { panic!() };
+        let Sortie::Question(b, _) = demander("b ?".into(), Box::new(|| Sortie::Fait("B".into()))) else { panic!() };
+        assert!(a >= 1 << 40 && b >= 1 << 40 && a != b);
+        assert_eq!(confirmer(b, true).texte(), "B", "chaque id ne déclenche que sa propre action");
+        assert!(matches!(confirmer(b, true), Sortie::Refus(_)), "usage unique");
+        // trop vieille : refus, l'action ne part pas
+        let vieille = Instant::now().checked_sub(CONFIRMATION_VALIDE + Duration::from_secs(1)).unwrap();
+        avec(|e| e.attente.insert(7, (vieille, Box::new(|| Sortie::Fait("NON".into())))));
+        assert!(matches!(confirmer(7, true), Sortie::Refus(_)));
+        assert_eq!(confirmer(a, false).texte(), "D'accord, je ne touche à rien.");
+    }
 
     #[test]
     fn noms_de_fenetres() {
