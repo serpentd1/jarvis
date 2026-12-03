@@ -125,7 +125,7 @@ impl Etat {
         let r = mise_a_jour::verifier_maintenant(&self.ctx, &config::charger(&self.ctx), &*self.reseau);
         let mut m = self.maj.lock().unwrap();
         m.message = r["message"].as_str().unwrap_or("").to_string();
-        m.info = r.get("info").and_then(|i| Some(Info { version: i["version"].as_str()?.to_string(), url: i["url"].as_str()?.to_string() }));
+        m.info = r.get("info").and_then(|i| Some(Info { version: i["version"].as_str()?.to_string(), url: i["url"].as_str()?.to_string(), sha256: i["sha256"].as_str().unwrap_or("").to_string() }));
     }
 
     fn maj_installer(self: &Arc<Self>) {
@@ -142,8 +142,11 @@ impl Etat {
         std::thread::Builder::new()
             .name("mise-a-jour-manuelle".into())
             .spawn(move || {
-                if mise_a_jour::appliquer(&e.ctx, &info, &*e.reseau, e.pause_annonce).is_err() {
-                    e.maj.lock().unwrap().message = "Le téléchargement de la mise à jour a échoué : réessaie plus tard.".into();
+                match mise_a_jour::appliquer(&e.ctx, &info, &*e.reseau, e.pause_annonce) {
+                    Ok(()) => {}
+                    // empreinte SHA256 absente ou fausse : rien n'est installé, on dit pourquoi
+                    Err(mise_a_jour::ErreurReseau::Refuse(texte)) => e.maj.lock().unwrap().message = texte,
+                    Err(_) => e.maj.lock().unwrap().message = "Le téléchargement de la mise à jour a échoué : réessaie plus tard.".into(),
                 }
             })
             .ok();

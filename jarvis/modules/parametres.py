@@ -122,6 +122,8 @@ def installer(ctx, reg):
         def travail():
             try:
                 mise_a_jour.appliquer(info, ctx.etat)
+            except mise_a_jour.InstalleurRefuse as e:
+                MAJ["message"] = str(e)                # empreinte SHA256 absente ou fausse : rien n'est installé
             except Exception:  # noqa: BLE001
                 MAJ["message"] = "Le téléchargement de la mise à jour a échoué : réessaie plus tard."
         threading.Thread(target=travail, daemon=True, name="mise-a-jour-manuelle").start()

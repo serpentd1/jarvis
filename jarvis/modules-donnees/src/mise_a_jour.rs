@@ -16,11 +16,36 @@ use std::time::Duration;
 pub struct Info {
     pub version: String,
     pub url: String,
+    /// Empreinte SHA256 de l'installeur publiée avec la Release (asset `Installer-Jarvis.exe.sha256`), « » si absente.
+    pub sha256: String,
+}
+
+/// Format de publication : l'installeur ET, à côté, `Installer-Jarvis.exe.sha256` (64 hexadécimaux, éventuellement
+/// suivis du nom du fichier). Sans lui, ou si l'empreinte ne correspond pas, l'installeur n'est PAS lancé.
+pub const NOM_INSTALLEUR: &str = "Installer-Jarvis.exe";
+pub const NOM_EMPREINTE: &str = "Installer-Jarvis.exe.sha256";
+
+/// L'empreinte SHA256 (64 hexadécimaux, en minuscules) que contient un fichier `.sha256`, « » s'il n'y en a pas.
+pub fn lire_empreinte(texte: &str) -> String {
+    let b = texte.as_bytes();
+    let hex = |c: u8| c.is_ascii_hexdigit();
+    let mut i = 0;
+    while i + 64 <= b.len() {
+        if b[i..i + 64].iter().all(|c| hex(*c)) && (i == 0 || !hex(b[i - 1])) && (i + 64 == b.len() || !hex(b[i + 64])) {
+            return texte[i..i + 64].to_ascii_lowercase();
+        }
+        i += 1;
+    }
+    String::new()
+}
+
+fn empreinte_valide(h: &str) -> bool {
+    h.len() == 64 && h.bytes().all(|c| c.is_ascii_hexdigit())
 }
 
 impl Info {
     pub fn json(&self) -> Value {
-        json!({"version": self.version, "url": self.url})
+        json!({"version": self.version, "url": self.url, "sha256": self.sha256})
     }
 }
 
@@ -30,6 +55,8 @@ pub enum ErreurReseau {
     Injoignable(String),
     /// toute autre erreur
     Autre(String),
+    /// installeur refusé (empreinte absente ou fausse) : le texte est dit à l'utilisateur
+    Refuse(String),
 }
 
 /// Ce qui touche au réseau et au système pour mettre à jour.
@@ -40,6 +67,8 @@ pub trait Reseau: Send + Sync {
     fn telecharger(&self, url: &str, cible: &Path) -> Result<(), ErreurReseau>;
     /// Lance l'installeur, détaché : `--auto --dossier <racine> --sans-raccourcis --relancer`.
     fn lancer_installeur(&self, installeur: &Path, racine: &Path) -> Result<(), ErreurReseau>;
+    /// SHA256 (hexadécimal, minuscules) du fichier téléchargé.
+    fn sha256(&self, fichier: &Path) -> Result<String, ErreurReseau>;
 }
 
 /// La vraie : `curl.exe`.
@@ -70,7 +99,16 @@ impl Reseau for Curl {
             return Ok(None);
         }
         let j: Value = serde_json::from_str(corps).map_err(|e| ErreurReseau::Autre(e.to_string()))?;
-        Ok(info_depuis_release(&j))
+        let mut info = info_depuis_release(&j);
+        if let (Some(i), Some(url)) = (info.as_mut(), url_empreinte(&j)) {
+            // petit fichier texte : en cas d'échec l'empreinte reste vide et l'installation sera refusée
+            if let Ok(s) = curl(&["-sS", "-L", "--fail", "--max-time", "10", "-H", "User-Agent: Jarvis-mise-a-jour", &url]) {
+                if s.status.success() {
+                    i.sha256 = lire_empreinte(&String::from_utf8_lossy(&s.stdout[..s.stdout.len().min(4096)]));
+                }
+            }
+        }
+        Ok(info)
     }
 
     fn telecharger(&self, url: &str, cible: &Path) -> Result<(), ErreurReseau> {
@@ -81,6 +119,14 @@ impl Reseau for Curl {
             return Err(ErreurReseau::Injoignable(String::from_utf8_lossy(&sortie.stderr).to_string()));
         }
         std::fs::rename(&part, cible).map_err(|e| ErreurReseau::Autre(e.to_string()))
+    }
+
+    fn sha256(&self, fichier: &Path) -> Result<String, ErreurReseau> {
+        use sha2::{Digest, Sha256};
+        let mut f = std::fs::File::open(fichier).map_err(|e| ErreurReseau::Autre(e.to_string()))?;
+        let mut h = Sha256::new();
+        std::io::copy(&mut f, &mut h).map_err(|e| ErreurReseau::Autre(e.to_string()))?;
+        Ok(h.finalize().iter().map(|o| format!("{o:02x}")).collect())
     }
 
     fn lancer_installeur(&self, installeur: &Path, racine: &Path) -> Result<(), ErreurReseau> {
@@ -96,8 +142,13 @@ impl Reseau for Curl {
 
 /// La réponse de l'API GitHub `releases/latest` -> `{version, url}` (None sans Installer-Jarvis.exe).
 pub fn info_depuis_release(j: &Value) -> Option<Info> {
-    let url = j.get("assets")?.as_array()?.iter().find(|a| a["name"] == "Installer-Jarvis.exe")?["browser_download_url"].as_str()?.to_string();
-    Some(Info { version: j["tag_name"].as_str().unwrap_or("").trim_start_matches(['v', 'V']).to_string(), url })
+    let url = j.get("assets")?.as_array()?.iter().find(|a| a["name"] == NOM_INSTALLEUR)?["browser_download_url"].as_str()?.to_string();
+    Some(Info { version: j["tag_name"].as_str().unwrap_or("").trim_start_matches(['v', 'V']).to_string(), url, sha256: String::new() })
+}
+
+/// L'adresse du fichier d'empreinte dans la Release, s'il y en a un.
+pub fn url_empreinte(j: &Value) -> Option<String> {
+    Some(j.get("assets")?.as_array()?.iter().find(|a| a["name"] == NOM_EMPREINTE)?["browser_download_url"].as_str()?.to_string())
 }
 
 /// `version_locale` : le fichier VERSION (« 0.0.0 » s'il manque).
@@ -139,7 +190,7 @@ pub fn verifier_maintenant(ctx: &Ctx, cfg: &Value, reseau: &dyn Reseau) -> Value
     let info = match reseau.derniere_version(&depot) {
         Ok(i) => i,
         Err(ErreurReseau::Injoignable(_)) => return json!({"etat": "erreur", "message": "Impossible de joindre GitHub : vérifie ta connexion Internet."}),
-        Err(ErreurReseau::Autre(e)) => {
+        Err(ErreurReseau::Autre(e) | ErreurReseau::Refuse(e)) => {
             ctx.avert(&format!("vérification de mise à jour impossible : {e}"));
             return json!({"etat": "erreur", "message": "La vérification des mises à jour a échoué."});
         }
@@ -156,8 +207,21 @@ pub fn verifier_maintenant(ctx: &Ctx, cfg: &Value, reseau: &dyn Reseau) -> Value
 /// `appliquer` : télécharge l'installeur de la nouvelle version, l'annonce, attend `pause` (8 s : le temps de le
 /// dire) puis le lance (il arrêtera puis relancera Jarvis).
 pub fn appliquer(ctx: &Ctx, info: &Info, reseau: &dyn Reseau, pause: Duration) -> Result<(), ErreurReseau> {
+    let refuser = |texte: String| {
+        ctx.avert(&format!("mise à jour refusée : {texte}"));
+        ctx.dire(&texte);
+        Err(ErreurReseau::Refuse(texte))
+    };
+    let attendu = info.sha256.trim().to_ascii_lowercase();
+    if !empreinte_valide(&attendu) {
+        return refuser(format!("La version {} est arrivée, mais je ne l'installe pas : elle n'a pas été publiée avec son empreinte de vérification SHA256, donc je ne peux pas être sûr qu'elle n'a pas été modifiée.", info.version));
+    }
     let cible = std::env::temp_dir().join(format!("Installer-Jarvis-{}.exe", info.version));
     reseau.telecharger(&info.url, &cible)?;
+    if reseau.sha256(&cible)?.to_ascii_lowercase() != attendu {
+        let _ = std::fs::remove_file(&cible);
+        return refuser(format!("Je n'installe pas la version {} : le fichier téléchargé ne correspond pas à son empreinte de vérification SHA256. Il a peut-être été modifié ou abîmé, je l'ai supprimé.", info.version));
+    }
     ctx.dire(&format!("Une nouvelle version de Jarvis est arrivée, la {}. Je me mets à jour, je reviens dans une minute.", info.version));
     std::thread::sleep(pause);
     ctx.info(&format!("Mise à jour vers {}", info.version));
@@ -226,8 +290,20 @@ mod tests {
     #[test]
     fn release_github_simulee() {
         let j = json!({"tag_name": "v1.4.0", "assets": [{"name": "autre.zip", "browser_download_url": "https://x/a"}, {"name": "Installer-Jarvis.exe", "browser_download_url": "https://x/i.exe"}]});
-        assert_eq!(info_depuis_release(&j), Some(Info { version: "1.4.0".into(), url: "https://x/i.exe".into() }));
+        assert_eq!(info_depuis_release(&j), Some(Info { version: "1.4.0".into(), url: "https://x/i.exe".into(), sha256: String::new() }));
         assert_eq!(info_depuis_release(&json!({"tag_name": "v1", "assets": []})), None);
+        let avec = json!({"tag_name": "v1.4.0", "assets": [{"name": "Installer-Jarvis.exe.sha256", "browser_download_url": "https://x/h"}]});
+        assert_eq!(url_empreinte(&avec), Some("https://x/h".into()));
+        assert_eq!(url_empreinte(&j), None);
+    }
+
+    #[test]
+    fn lecture_de_l_empreinte() {
+        let h = "ab".repeat(32);
+        assert_eq!(lire_empreinte(&format!("{}  Installer-Jarvis.exe\n", h.to_uppercase())), h);
+        assert_eq!(lire_empreinte("rien"), "");
+        assert_eq!(lire_empreinte(&"a".repeat(63)), "");
+        assert_eq!(lire_empreinte(&"a".repeat(65)), "");
     }
 
     #[test]
@@ -241,9 +317,9 @@ mod tests {
         assert!(verifier_maintenant(&ctx, &cfg, &faux)["message"].as_str().unwrap().contains("dossier de développement"));
         std::fs::write(d.join("installation.log"), "x").unwrap();
         let r = verifier_maintenant(&ctx, &cfg, &faux);
-        assert_eq!(r, json!({"etat": "disponible", "info": {"version": "1.4.0", "url": "https://x/i.exe"}, "message": "Nouvelle version 1.4.0 disponible (tu as la 1.0.0)."}));
+        assert_eq!(r, json!({"etat": "disponible", "info": {"version": "1.4.0", "url": "https://x/i.exe", "sha256": crate::essai::HASH}, "message": "Nouvelle version 1.4.0 disponible (tu as la 1.0.0)."}));
         assert_eq!(r.as_object().unwrap().keys().collect::<Vec<_>>(), ["etat", "info", "message"]);
-        *faux.reponse.lock().unwrap() = Ok(Some(Info { version: "1.0.0".into(), url: "u".into() }));
+        *faux.reponse.lock().unwrap() = Ok(Some(Info { version: "1.0.0".into(), url: "u".into(), sha256: String::new() }));
         assert_eq!(verifier_maintenant(&ctx, &cfg, &faux), json!({"etat": "a_jour", "message": "Jarvis est à jour (version 1.0.0)."}));
         *faux.reponse.lock().unwrap() = Ok(None);
         assert_eq!(verifier_maintenant(&ctx, &cfg, &faux)["message"], "Aucune version téléchargeable trouvée sur le dépôt moi/jarvis.");
@@ -258,9 +334,27 @@ mod tests {
     fn appliquer_annonce_puis_lance() {
         let (ctx, d, hote) = ctx_tmp("maj2");
         let faux = Faux::avec(None);
-        appliquer(&ctx, &Info { version: "1.4.0".into(), url: "https://x/i.exe".into() }, &faux, Duration::from_millis(1)).unwrap();
+        appliquer(&ctx, &Info { version: "1.4.0".into(), url: "https://x/i.exe".into(), sha256: crate::essai::HASH.into() }, &faux, Duration::from_millis(1)).unwrap();
         assert_eq!(*faux.trace.lock().unwrap(), vec!["telecharger https://x/i.exe -> Installer-Jarvis-1.4.0.exe", "lancer Installer-Jarvis-1.4.0.exe"]);
         assert_eq!(hote.dit.lock().unwrap()[0], "Une nouvelle version de Jarvis est arrivée, la 1.4.0. Je me mets à jour, je reviens dans une minute.");
+        let _ = std::fs::remove_dir_all(d);
+    }
+
+    #[test]
+    fn sans_empreinte_ou_avec_une_fausse_rien_n_est_lance() {
+        let (ctx, d, hote) = ctx_tmp("maj6");
+        let faux = Faux::avec(None);
+        // pas d'empreinte publiée : refus avant même de télécharger
+        let sans = Info { version: "1.4.0".into(), url: "https://x/i.exe".into(), sha256: String::new() };
+        assert!(matches!(appliquer(&ctx, &sans, &faux, Duration::from_millis(1)), Err(ErreurReseau::Refuse(_))));
+        assert!(faux.trace.lock().unwrap().is_empty());
+        assert!(hote.dit.lock().unwrap()[0].contains("SHA256"));
+        // empreinte différente de celle du fichier téléchargé : téléchargé, jamais lancé
+        *faux.hash_telecharge.lock().unwrap() = "b".repeat(64);
+        let fausse = Info { sha256: crate::essai::HASH.into(), ..sans };
+        assert!(matches!(appliquer(&ctx, &fausse, &faux, Duration::from_millis(1)), Err(ErreurReseau::Refuse(_))));
+        assert!(faux.trace.lock().unwrap().iter().all(|t| !t.starts_with("lancer")));
+        assert!(hote.dit.lock().unwrap()[1].contains("ne correspond pas"));
         let _ = std::fs::remove_dir_all(d);
     }
 

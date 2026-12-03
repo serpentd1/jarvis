@@ -13,6 +13,8 @@ toml = { version = "0.8", default-features = false, features = ["parse", "displa
 # .pptx : ZIP ecrit a la main (deflate + CRC32), XML OOXML ecrit a la main
 miniz_oxide = "0.8"
 crc32fast = "1"
+# empreinte SHA256 de l'installeur telecharge (mise a jour)
+sha2 = "0.10"
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_UI_Shell",

@@ -24,6 +24,10 @@ if ($LASTEXITCODE -ne 0) { Echec "la construction de l'installeur a échoué" }
 git add -A
 git commit -m "Version $Version"
 git push
-gh release create "v$Version" "$jarvis\dist\Installer-Jarvis.exe" --title "Jarvis $Version" --notes $Notes
+# Empreinte SHA256 de l'installeur, publiee a cote : Jarvis refuse d'installer une mise a jour sans elle
+# (ou si le fichier telecharge ne lui correspond pas). Format : « <64 hexadecimaux>  Installer-Jarvis.exe ».
+$empreinte = (Get-FileHash "$jarvis\dist\Installer-Jarvis.exe" -Algorithm SHA256).Hash.ToLower()
+Set-Content "$jarvis\dist\Installer-Jarvis.exe.sha256" "$empreinte  Installer-Jarvis.exe" -Encoding ascii
+gh release create "v$Version" "$jarvis\dist\Installer-Jarvis.exe" "$jarvis\dist\Installer-Jarvis.exe.sha256" --title "Jarvis $Version" --notes $Notes
 if ($LASTEXITCODE -ne 0) { Echec "la Release n'a pas été créée" }
 Write-Host "`nVersion $Version publiée sur https://github.com/$depot/releases" -ForegroundColor Green

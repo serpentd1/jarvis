@@ -36,11 +36,16 @@ use std::sync::Mutex;
     pub struct Faux {
         pub reponse: Mutex<Result<Option<Info>, String>>,
         pub trace: Mutex<Vec<String>>,
+        /// SHA256 que « calcule » le faux pour le fichier « téléchargé » (par défaut : celui de la Release simulée).
+        pub hash_telecharge: Mutex<String>,
     }
+
+    /// L'empreinte publiée par la Release simulée.
+    pub const HASH: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     impl Faux {
         pub fn avec(info: Option<(&str, &str)>) -> Faux {
-            Faux { reponse: Mutex::new(Ok(info.map(|(v, u)| Info { version: v.into(), url: u.into() }))), trace: Mutex::default() }
+            Faux { reponse: Mutex::new(Ok(info.map(|(v, u)| Info { version: v.into(), url: u.into(), sha256: HASH.into() }))), trace: Mutex::default(), hash_telecharge: Mutex::new(HASH.into()) }
         }
     }
 
@@ -52,6 +57,9 @@ use std::sync::Mutex;
         fn telecharger(&self, url: &str, cible: &Path) -> Result<(), ErreurReseau> {
             self.trace.lock().unwrap().push(format!("telecharger {url} -> {}", cible.file_name().unwrap().to_string_lossy()));
             Ok(())
+        }
+        fn sha256(&self, _fichier: &Path) -> Result<String, ErreurReseau> {
+            Ok(self.hash_telecharge.lock().unwrap().clone())
         }
         fn lancer_installeur(&self, installeur: &Path, _racine: &Path) -> Result<(), ErreurReseau> {
             self.trace.lock().unwrap().push(format!("lancer {}", installeur.file_name().unwrap().to_string_lossy()));
