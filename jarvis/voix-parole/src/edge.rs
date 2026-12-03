@@ -161,8 +161,10 @@ impl EdgeClient {
 
     pub fn fermer(&mut self) {
         if let Some(mut ws) = self.ws.take() {
-            let _ = ws.close(None);
-            let _ = ws.flush();
+            // fermeture d'une connexion peut-etre deja coupee par le serveur : l'echec est normal
+            if let Err(e) = ws.close(None).and_then(|_| ws.flush()) {
+                log::debug!("voix en ligne : fermeture : {e}");
+            }
         }
     }
 
@@ -261,9 +263,10 @@ impl EdgeClient {
             }
         }
         let flux = flux.ok_or_else(|| e(format!("connexion : {derniere}")))?;
-        let _ = flux.set_nodelay(true);
-        let _ = flux.set_read_timeout(Some(Duration::from_secs(8)));
-        let _ = flux.set_write_timeout(Some(Duration::from_secs(8)));
+        // sans ces reglages la voix en ligne marche quand meme, mais un blocage reseau durerait plus longtemps
+        if let Err(e) = flux.set_nodelay(true).and(flux.set_read_timeout(Some(Duration::from_secs(8)))).and(flux.set_write_timeout(Some(Duration::from_secs(8)))) {
+            log::warn!("voix en ligne : reglage de la connexion impossible : {e}");
+        }
         let connecteur = Connector::Rustls(self.config_tls());
         match tungstenite::client_tls_with_config(req, flux, None, Some(connecteur)) {
             Ok((mut ws, _)) => {

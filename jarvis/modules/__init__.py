@@ -196,7 +196,7 @@ def nombre(mot: str):
     try:
         return float(brut)
     except ValueError:
-        pass
+        pass  # volontairement muet : pas un nombre écrit en chiffres : on essaie les mots
     courant, ok = 0, False
     for m in sans_accents(mot.lower()).replace("-", " ").split():
         if m == "et":

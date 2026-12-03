@@ -8,7 +8,10 @@ pub fn liste_micros() -> Vec<String> {
     let hote = cpal::default_host();
     match hote.input_devices() {
         Ok(it) => it.filter_map(|d| d.name().ok()).collect(),
-        Err(_) => Vec::new(),
+        Err(e) => {
+            log::warn!("liste des micros illisible : {e}");
+            Vec::new()
+        }
     }
 }
 

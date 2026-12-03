@@ -17,7 +17,7 @@ def lire_date(texte: str):
         try:
             return datetime.strptime(texte[:19] if "S" in f else texte[:16], f)
         except ValueError:
-            pass
+            pass  # volontairement muet : ce format de date ne convient pas : on essaie le suivant
     return None
 
 

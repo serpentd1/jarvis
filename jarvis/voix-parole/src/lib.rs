@@ -683,7 +683,9 @@ impl Parole {
         if resoudre(&cfg).moteur == "edge" {
             std::thread::spawn(move || {
                 if let Ok(mut m) = i.moteurs.try_lock() {
-                    let _ = m.edge.prechauffer();
+                    if let Err(e) = m.edge.prechauffer() {
+                        log::debug!("voix en ligne : prechauffage impossible (hors ligne ?) : {e}");
+                    }
                 }
             });
         }
@@ -712,6 +714,7 @@ impl Parole {
                 Err(e) => rappel_i.evenement(EvenementParole::Erreur(format!("chargement de la voix {nom} : {e}"))),
             }
         })
+        .map_err(|e| log::warn!("fil de prechargement de la voix : {e}"))
         .ok()
     }
 

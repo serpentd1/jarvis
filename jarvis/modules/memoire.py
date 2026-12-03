@@ -249,7 +249,7 @@ class Coffre:
                 st = p.stat()
                 out.append((_cle_fichier(p), st.st_mtime_ns, st.st_size))
             except OSError:
-                pass
+                pass  # volontairement muet : fichier disparu pendant le parcours : on le saute
         return tuple(out)
 
     def _lire(self) -> dict:
@@ -292,7 +292,7 @@ class Coffre:
                         if meta.get(k):
                             n[k] = float(meta[k]) if k == "vu" else int(float(meta[k]))
                     except ValueError:
-                        pass
+                        pass  # volontairement muet : valeur abîmée dans les métadonnées : ignorée
                 if meta.get("garde", "").lower() in ("true", "oui", "1"):
                     n["garde"] = True
                 noeuds.append(n)
@@ -351,13 +351,13 @@ class Coffre:
                     p.unlink()
                     self.textes.pop(_cle_fichier(p), None)
                 except OSError:
-                    pass
+                    pass  # volontairement muet : fichier déjà supprimé : rien à faire
         for sous in DOSSIERS.values():
             if sous:
                 try:
                     (self.dossier / sous).rmdir()      # seulement s'il est vide
                 except OSError:
-                    pass
+                    pass  # volontairement muet : dossier non vide ou déjà parti : on le laisse
         self.donnees, self.empreinte = d, self._empreinte(self._notes())
 
     def __enter__(self):
@@ -512,7 +512,7 @@ def installer(ctx, reg):
             try:
                 chemin_sauvegarde().unlink()
             except OSError:
-                pass
+                pass  # volontairement muet : sauvegarde déjà supprimée
             return {"ok": True, "message": "Rangement annulé : ta mémoire est revenue comme avant."}
         with base as d:
             for a in sauvegarde.get("ajoutes", []):
@@ -532,7 +532,7 @@ def installer(ctx, reg):
         try:
             chemin_sauvegarde().unlink()
         except OSError:
-            pass
+            pass  # volontairement muet : sauvegarde déjà supprimée
         return {"ok": True, "message": f"Nettoyage annulé : {remis} souvenir{'s' if remis > 1 else ''} remis."}
 
     def modifier(p: dict) -> dict:

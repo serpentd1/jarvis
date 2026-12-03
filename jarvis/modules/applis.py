@@ -38,8 +38,8 @@ class Index:
         self.pret = threading.Event()
         try:
             self._remplir(jsonsur.lire(CACHE, []))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.warning("cache des applications illisible : il sera refait : %s", e, exc_info=True)
         threading.Thread(target=self.actualiser, daemon=True, name="index-applis").start()
 
     def actualiser(self):

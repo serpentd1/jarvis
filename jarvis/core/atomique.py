@@ -43,7 +43,7 @@ def verrou(chemin):
                         fichier.unlink()
                         continue
                 except OSError:
-                    pass
+                    pass  # volontairement muet : le verrou a disparu entre-temps ou n'est pas lisible : on réessaie au tour suivant
                 if time.monotonic() - debut > ATTENTE_MAX:
                     log.warning("verrou de %s toujours pris après %.0f s : on continue sans", chemin.name, ATTENTE_MAX)
                     break
@@ -57,7 +57,7 @@ def verrou(chemin):
                 try:
                     fichier.unlink()
                 except OSError:
-                    pass
+                    pass  # volontairement muet : le verrou est déjà parti : rien à nettoyer
 
 
 def ecrire_atomique(chemin, contenu, verrouiller: bool = True) -> None:
@@ -82,4 +82,4 @@ def ecrire_atomique(chemin, contenu, verrouiller: bool = True) -> None:
         try:
             temporaire.unlink()
         except OSError:
-            pass
+            pass  # volontairement muet : nettoyage du fichier temporaire : s'il reste, il sera écrasé la prochaine fois

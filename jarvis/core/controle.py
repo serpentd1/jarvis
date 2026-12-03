@@ -1,15 +1,18 @@
 """Écran, souris et clavier de Windows (ctypes, sans dépendance) : capture d'écran, clic, frappe, touches."""
+import logging
 import ctypes
 import time
 from ctypes import wintypes
 
 from . import pilotage
 
+log = logging.getLogger("controle")
+
 user32 = ctypes.windll.user32
 try:      # coordonnées en vrais pixels, même avec un zoom d'affichage à 125 % / 150 %
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
-except Exception:  # noqa: BLE001
-    pass
+except Exception as e:  # noqa: BLE001
+    log.debug("DPI : déjà réglé ou non disponible : %s", e)  # fermer un flux déjà fermé est normal
 
 ENTREE_SOURIS, ENTREE_CLAVIER = 0, 1
 GAUCHE_BAS, GAUCHE_HAUT, DROIT_BAS, DROIT_HAUT, MOLETTE = 0x0002, 0x0004, 0x0008, 0x0010, 0x0800

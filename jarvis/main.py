@@ -449,8 +449,8 @@ class Jarvis:
                 log.exception("Erreur dans la boucle principale (%d de suite) : Jarvis continue", erreurs_de_suite)
                 try:
                     self.etat.changer("repos")
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as e:  # noqa: BLE001
+                    log.warning("retour à l'état « repos » impossible : %s", e, exc_info=True)
                 # anti-boucle folle : pause qui grandit si les erreurs s'enchaînent (0,5 s, 1 s… 5 s au plus)
                 self.etat.quitter.wait(min(0.5 * erreurs_de_suite, 5.0))
 
@@ -987,7 +987,7 @@ def main():
         _plantages = open(journal.FICHIER.with_name("plantage.log"), "a", encoding="utf-8")
         faulthandler.enable(_plantages)
     except OSError:
-        pass
+        pass  # volontairement muet : le journal de plantage est facultatif : sans lui Jarvis tourne pareil
     code = 0
     try:
         if args.test:

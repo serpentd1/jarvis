@@ -1,7 +1,10 @@
 """Lecture de config.toml et chemins du projet."""
+import logging
 import os
 import tomllib
 from pathlib import Path
+
+log = logging.getLogger("config")
 
 RACINE = Path(__file__).resolve().parent.parent
 MODELES = RACINE / "modeles"
@@ -93,8 +96,8 @@ def charger() -> dict:
         try:
             from . import atomique
             atomique.ecrire_atomique(FICHIER_CONFIG, defaut.read_bytes())
-        except OSError:
-            pass
+        except OSError as e:
+            log.warning("config.toml par défaut non copié : %s", e, exc_info=True)
     if FICHIER_CONFIG.exists():
         with open(FICHIER_CONFIG, "rb") as f:
             lu = tomllib.load(f)

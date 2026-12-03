@@ -168,8 +168,8 @@ class Cerveau:
         if r is not None:
             try:
                 r.close()
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                log.debug("fermeture de la requête vers le cerveau : %s", e)  # fermer un flux déjà fermé est normal
 
     def oublier(self):
         with self.verrou:

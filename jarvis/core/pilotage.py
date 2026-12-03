@@ -6,10 +6,13 @@ Même protocole que registre/src/pilotage.rs (deux fichiers dans %APPDATA%\Jarvi
 Un pilotage commence par nouvelle_session() ; chaque action appelle autoriser(), faux si un arrêt a été demandé depuis le
 début de la session : on s'arrête entre deux actions.
 """
+import logging
 import os
 import threading
 import time
 from pathlib import Path
+
+log = logging.getLogger("pilotage")
 
 RACCOURCI = "Ctrl+Alt+Échap"
 BANDEAU_MS = 4000
@@ -40,8 +43,8 @@ def _ecrire(nom: str, ms: int) -> None:
     try:
         dossier().mkdir(parents=True, exist_ok=True)
         (dossier() / nom).write_text(str(ms))
-    except OSError:
-        pass
+    except OSError as e:
+        log.warning("fichier de pilotage non écrit (l'arrêt d'urgence pourrait ne pas voir cette session) : %s", e, exc_info=True)
 
 
 def demander_arret() -> None:

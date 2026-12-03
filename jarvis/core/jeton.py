@@ -48,7 +48,7 @@ def lire_ou_creer() -> str:
         try:
             tmp.unlink()
         except OSError:
-            pass
+            pass  # volontairement muet : nettoyage du fichier temporaire : s'il reste, il sera écrasé la prochaine fois
     jeton = lire()
     if not jeton:
         raise OSError("jeton des API locales illisible")

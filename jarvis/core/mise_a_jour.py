@@ -109,8 +109,8 @@ def appliquer(info: dict, etat):
     if not hmac.compare_digest(sha256_fichier(cible), attendu):
         try:
             os.remove(cible)
-        except OSError:
-            pass
+        except OSError as e:
+            log.warning("installeur refusé non supprimé : %s", e, exc_info=True)
         _refuser(etat, f"Je n'installe pas la version {info['version']} : le fichier téléchargé ne correspond pas à son "
                        "empreinte de vérification SHA256. Il a peut-être été modifié ou abîmé, je l'ai supprimé.")
     etat.annoncer(f"Une nouvelle version de Jarvis est arrivée, la {info['version']}. Je me mets à jour, "

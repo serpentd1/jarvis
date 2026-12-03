@@ -17,6 +17,7 @@ import time
 import numpy as np
 import sounddevice as sd
 from scipy.signal import firwin, lfilter, resample_poly
+from .avertir import avertir
 
 log = logging.getLogger("sortie")
 
@@ -147,8 +148,8 @@ class AntiEcho:
         """Le temps entre le son envoyé au haut-parleur et son retour dans le micro (WebRTC accepte 0 à 500 ms)."""
         try:
             self.apm.set_stream_delay_ms(int(min(0.5, max(0.0, secondes)) * 1000))
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.warning("réglage du retard de l'anti-écho impossible : %s", e, exc_info=True)
 
     def son_joue(self, x16: np.ndarray):
         """Le son qui part dans les haut-parleurs (float32, 16 kHz)."""
@@ -255,8 +256,8 @@ class Lecteur:
         try:
             self.flux.abort()
             self.flux.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.debug("fermeture du flux haut-parleur : %s", e)  # fermer un flux déjà fermé est normal
         self.flux = None
 
     def delai_ms(self) -> int:
@@ -367,7 +368,7 @@ class Lecteur:
             try:
                 self.anti_echo.son_joue(self._vers16(bloc))
             except Exception:  # noqa: BLE001
-                pass
+                avertir(log, "anti_echo_sortie", "anti-écho (haut-parleur) : échec")
 
     # ── une nouvelle réponse ──
     def reinitialiser(self):
@@ -461,6 +462,6 @@ class Lecteur:
         try:
             self.flux.stop()
             self.flux.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.debug("fermeture du flux du ding : %s", e)  # fermer un flux déjà fermé est normal
         self.flux = None

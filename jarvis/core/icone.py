@@ -8,6 +8,7 @@ from PIL import Image, ImageDraw, ImageFont
 from . import demarrage
 from .config import FICHIER_CONFIG
 from .journal import FICHIER as FICHIER_JOURNAL
+from .avertir import avertir
 
 log = logging.getLogger("icone")
 COULEURS = {"chargement": (120, 120, 130), "repos": (40, 140, 255), "ecoute": (40, 205, 110),
@@ -72,13 +73,13 @@ class Icone:
             self.icone.icon = dessiner(COULEURS.get(nom, COULEURS["repos"]))
             self.icone.title = f"Jarvis — {LIBELLES.get(nom, nom)}"
         except Exception:  # noqa: BLE001
-            pass
+            avertir(log, "icone", "icône de la barre des tâches : mise à jour impossible")
 
     def arreter(self):
         try:
             self.icone.stop()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.debug("arrêt de l'icône : %s", e)  # fermer un flux déjà fermé est normal
 
     def _basculer_micro(self):
         self.etat.micro = not self.etat.micro
@@ -103,7 +104,7 @@ def _ouvrir_application():
     try:
         urllib.request.urlopen(requete, timeout=3).close()
     except OSError:
-        pass
+        pass  # volontairement muet : la barre n'est pas lancée : sans conséquence, rien à prévenir
 
 
 def _ouvrir_texte(chemin):

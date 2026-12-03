@@ -67,8 +67,8 @@ def installer(ctx, reg):
         for p in psutil.process_iter(["name", "memory_info"]):
             try:
                 processus.append((p.info["memory_info"].rss, p.info["name"]))
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception:
+                pass  # volontairement muet : un processus s'est arrêté pendant l'énumération : normal
         processus.sort(reverse=True)
         return {"ok": True, "cpu": psutil.cpu_percent(None), "coeurs": psutil.cpu_count(),
                 "ram_utilisee": memoire.used, "ram_totale": memoire.total, "ram_pourcent": memoire.percent,

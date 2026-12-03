@@ -11,6 +11,7 @@ from collections import deque
 import numpy as np
 import sounddevice as sd
 from scipy.signal import resample_poly
+from .avertir import avertir
 
 log = logging.getLogger("micro")
 
@@ -150,7 +151,7 @@ class Micro:
             try:
                 x = self.anti_echo.nettoyer(brut)
             except Exception:  # noqa: BLE001
-                pass
+                avertir(log, "anti_echo_micro", "anti-écho (micro) : échec, le son brut est utilisé")
         self.histo_brut.append(brut)
         if len(x):
             self.histo_propre.append(x)
@@ -177,12 +178,12 @@ class Micro:
         """Ferme le flux du micro (sans le recréer)."""
         try:
             self.flux.abort()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.debug("fermeture du flux micro (abort) : %s", e)  # fermer un flux déjà fermé est normal
         try:
             self.flux.close()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.debug("fermeture du flux micro (close) : %s", e)  # fermer un flux déjà fermé est normal
 
     def rouvrir(self, demarrer: bool = True):
         """Le flux du micro s'est arrêté ou ne reçoit plus rien (ou la liste des appareils a été relue) : on le

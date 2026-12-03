@@ -32,7 +32,7 @@ def activer(oui: bool) -> bool:
                 try:
                     winreg.DeleteValue(k, NOM)
                 except FileNotFoundError:
-                    pass
+                    pass  # volontairement muet : la valeur n'existe pas : Jarvis ne démarrait déjà pas avec Windows
         log.info("Démarrer avec Windows : %s", "oui" if oui else "non")
         return True
     except OSError:

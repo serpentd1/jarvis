@@ -77,8 +77,8 @@ class EdgeDirect:
             if chose is not None:
                 try:
                     await chose.close()
-                except Exception:  # noqa: BLE001
-                    pass
+                except Exception as e:  # noqa: BLE001
+                    log.debug("fermeture de la connexion Edge : %s", e)  # fermer un flux déjà fermé est normal
         self.ws = self.session = None
 
     async def _dire(self, texte: str, voix: str, vitesse: str, paquets: queue.Queue):

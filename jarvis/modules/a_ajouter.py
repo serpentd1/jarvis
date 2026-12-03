@@ -2,6 +2,7 @@
 exacte, dans le fichier texte a-ajouter.txt (à côté de config.toml). Claude le lit pour ajouter ce qui manque,
 puis efface les lignes réglées. « Qu'est-ce que tu ne sais pas faire ? » lit les dernières.
 """
+import logging
 import re
 import threading
 from datetime import datetime
@@ -9,6 +10,8 @@ from datetime import datetime
 from core import config
 from core.stockage import Stockage
 from . import Resultat, masquer_codes, normaliser
+
+log = logging.getLogger("a_ajouter")
 
 FICHIER = config.RACINE / "a-ajouter.txt"
 ENTETE = """\
@@ -97,8 +100,8 @@ def installer(ctx, reg):
     if not getattr(ctx, "simulation", False):            # les tests ne remplissent pas la vraie liste
         try:
             reprendre_ancienne_liste()
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.warning("reprise de l'ancienne liste impossible : %s", e, exc_info=True)
         reg.apres_echange(noter)
         reg.apres_echange(retenir_echange)
 

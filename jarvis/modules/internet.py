@@ -208,8 +208,8 @@ def installer(ctx, reg):
         try:
             if pont is not None and getattr(pont, "connecte", False) and (pont.commande({"commande": "ouvrir", "url": url}, 5) or {}).get("ok"):
                 return
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as e:  # noqa: BLE001
+            log.warning("ouverture via l'extension Chrome impossible, j'ouvre autrement : %s", e, exc_info=True)
         exe = chrome_exe()
         if exe:
             subprocess.Popen([exe, url], creationflags=SANS_FENETRE)
@@ -257,7 +257,7 @@ def installer(ctx, reg):
                     if json.loads(ia(CONSIGNE_ASSEZ, f"Sujet : {sujet}\nNotes :\n" + "\n".join(notes), 30, True)).get("assez"):
                         break
                 except (ValueError, AttributeError):
-                    pass
+                    pass  # volontairement muet : réponse de l'IA qui n'est pas du JSON : on continue les recherches
         if not notes:
             annoncer(f"Je n'ai rien trouvé de solide sur {sujet}, désolé.")
             return
@@ -357,8 +357,8 @@ def installer(ctx, reg):
         if len(texte.strip()) < 200 and url.startswith("http"):
             try:                       # page vide pour l'extension (PDF, page protégée) : on la lit nous-mêmes
                 texte = texte_de_page(url) or texte
-            except Exception:  # noqa: BLE001
-                pass
+            except Exception as e:  # noqa: BLE001
+                log.warning("lecture directe de la page impossible : %s", e, exc_info=True)
         if not texte.strip():
             return Resultat(f"L'onglet « {titre} » n'a pas de texte que je puisse lire.", ok=False)
         return Resultat(f"J'ai lu l'onglet {titre}.",

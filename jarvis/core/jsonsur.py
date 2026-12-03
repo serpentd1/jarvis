@@ -110,12 +110,12 @@ def ecrire(chemin, donnees, *, indent: int | None = 1, garder_bak: bool = True) 
                 try:
                     _decoder(chemin)                      # on ne remplace pas une bonne sauvegarde par un fichier abîmé
                     shutil.copyfile(chemin, _frere(chemin, ".bak"))
-                except (OSError, ValueError):
-                    pass
+                except (OSError, ValueError) as e:
+                    log.warning("copie de sauvegarde (.bak) impossible : %s", e, exc_info=True)
             os.replace(temporaire, chemin)
         finally:
             try:
                 temporaire.unlink()
             except OSError:
-                pass
+                pass  # volontairement muet : nettoyage du fichier temporaire : s'il reste, il sera écrasé la prochaine fois
     return True

@@ -70,7 +70,13 @@ pub struct Lecteur {
 
 pub fn liste_sorties() -> Vec<String> {
     let hote = cpal::default_host();
-    hote.output_devices().map(|d| d.filter_map(|x| x.name().ok()).collect()).unwrap_or_default()
+    match hote.output_devices() {
+        Ok(d) => d.filter_map(|x| x.name().ok()).collect(),
+        Err(e) => {
+            log::warn!("liste des haut-parleurs illisible : {e}");
+            Vec::new()
+        }
+    }
 }
 
 impl Lecteur {
@@ -93,15 +99,21 @@ impl Lecteur {
     }
 
     pub fn envoyer(&self, m: Msg) {
-        let _ = self.tx.send(m);
+        // le fil du lecteur est parti (plantage de la sortie audio) : la parole est perdue, on le dit
+        if self.tx.send(m).is_err() {
+            log::warn!("lecteur audio arrete : un ordre de parole est perdu");
+        }
     }
 }
 
 impl Drop for Lecteur {
     fn drop(&mut self) {
+        // a l'arret, le fil peut deja etre termine : un envoi sans destinataire est normal
         let _ = self.tx.send(Msg::Arret);
         if let Some(f) = self.fil.take() {
-            let _ = f.join();
+            if f.join().is_err() {
+                log::warn!("le fil du lecteur audio avait plante");
+            }
         }
     }
 }

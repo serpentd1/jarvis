@@ -117,7 +117,7 @@ def chercher(recherche: str, dossiers: list[Path], profondeur: int = 6, maxi: in
                     try:
                         trouves.append((s, p.stat().st_mtime, p))
                     except OSError:
-                        pass
+                        pass  # volontairement muet : fichier disparu pendant la recherche : on le saute
     trouves.sort(key=lambda x: (-x[0], -x[1]))
     return [p for _, _, p in trouves[:5]]
 
@@ -314,8 +314,8 @@ def installer(ctx, reg):
             return Resultat("Je n'ai pas pu créer le fichier PowerPoint.", ok=False)
         try:
             os.startfile(str(chemin))
-        except OSError:
-            pass
+        except OSError as e:
+            log.warning("ouverture du PowerPoint impossible : %s", e, exc_info=True)
         return Resultat(f"C'est fait : j'ai créé « {chemin.name} » sur ton Bureau, avec {len(plan['diapos'])} diapos. "
                         "Je l'ouvre.", pour_ia=f"PowerPoint créé : {chemin}")
 
