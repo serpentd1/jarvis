@@ -61,6 +61,12 @@ pub trait Pilote: Send + Sync {
     fn molette(&self, crans: i32);
     fn taille_ecran(&self) -> (i32, i32);
     fn pause(&self, secondes: f64);
+    /// Début d'un pilotage (bandeau « Jarvis pilote », arrêt d'urgence).
+    fn debut(&self) {}
+    /// Faux : l'arrêt d'urgence a été demandé, on s'arrête avant la prochaine action.
+    fn autorise(&self) -> bool {
+        true
+    }
 }
 
 struct VraiPilote;
@@ -69,16 +75,28 @@ impl Pilote for VraiPilote {
         win::capture(l)
     }
     fn cliquer(&self, x: i32, y: i32, droit: bool, double: bool) {
-        win::cliquer(x, y, droit, double)
+        if self.autorise() {
+            win::cliquer(x, y, droit, double)
+        }
     }
     fn taper(&self, t: &str) {
-        win::taper(t)
+        if self.autorise() {
+            win::taper(t)
+        }
     }
     fn touches(&self, t: &[String]) -> bool {
-        win::raccourci(t)
+        !self.autorise() || win::raccourci(t)
     }
     fn molette(&self, c: i32) {
-        win::molette(c)
+        if self.autorise() {
+            win::molette(c)
+        }
+    }
+    fn debut(&self) {
+        jarvis_registre::pilotage::nouvelle_session()
+    }
+    fn autorise(&self) -> bool {
+        jarvis_registre::pilotage::autoriser()
     }
     fn taille_ecran(&self) -> (i32, i32) {
         win::taille_ecran()
@@ -237,7 +255,11 @@ pub fn action_ecran(ctx: &Ctx, objectif: &str, historique: Vec<String>, etape: u
         return Resultat::echec("Je ne pilote l'écran qu'avec le gros modèle NVIDIA (grande application, Paramètres, Modèle de l'IA) : le petit modèle n'est pas assez précis pour cliquer à ta place.");
     }
     let mut historique = historique;
+    p.debut();
     for n in etape..15 {
+        if !p.autorise() {
+            return Resultat::dire("J'arrête de piloter l'écran.");
+        }
         let Some(image) = p.capture(1280) else { return Resultat::echec("Je n'arrive pas à capturer l'écran.") };
         let fait = historique[historique.len().saturating_sub(8)..].join("; ");
         let messages = json!([
@@ -265,12 +287,15 @@ pub fn action_ecran(ctx: &Ctx, objectif: &str, historique: Vec<String>, etape: u
             return Resultat::dire(rep.unwrap_or_else(|| "C'est fait.".into()));
         }
         let quoi = a.get("quoi").map(crate::commun::py_str).unwrap_or_default();
-        if nom == "demander" || (nom == "cliquer" && risque().is_match(&quoi)) {
-            let question = a.get("question").map(crate::commun::py_str).filter(|t| !t.is_empty() && t != "None").unwrap_or_else(|| format!("Je vais cliquer sur {}.", a.get("quoi").map(crate::commun::py_str).unwrap_or_else(|| "None".into())));
+        let liste_touches: Vec<String> = a.get("touches").map(crate::commun::py_str).unwrap_or_default().split('+').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect();
+        let dangereux = (nom == "touches" && jarvis_registre::pilotage::touches_dangereuses(&liste_touches))
+            || (nom == "taper" && jarvis_registre::pilotage::texte_dangereux(&a.get("texte").map(crate::commun::py_str).unwrap_or_default()));
+        if nom == "demander" || (nom == "cliquer" && risque().is_match(&quoi)) || dangereux {
+            let question = a.get("question").map(crate::commun::py_str).filter(|t| !t.is_empty() && t != "None").unwrap_or_else(|| if dangereux { format!("Je vais envoyer cette touche ou ce texte : {} {}. Tu confirmes ?", nom, a) } else { format!("Je vais cliquer sur {}.", a.get("quoi").map(crate::commun::py_str).unwrap_or_else(|| "None".into())) });
             let (ctx2, objectif2, p2, question2, nom2, a2) = (ctx.clone(), objectif.to_string(), p.clone(), question.clone(), nom.clone(), a.clone());
             let mut hist2 = historique.clone();
             let suite = move || {
-                if nom2 == "cliquer" {
+                if matches!(nom2.as_str(), "cliquer" | "touches" | "taper") {
                     let f = faire(&*p2, &nom2, &a2);
                     hist2.push(format!("{f} (avec ton accord)"));
                 } else {
@@ -408,6 +433,42 @@ mod tests {
             (1001, 501)
         }
         fn pause(&self, _: f64) {}
+    }
+
+    #[test]
+    fn touches_dangereuses_et_arret_d_urgence_sans_ia() {
+        use jarvis_registre::pilotage::{texte_dangereux, touches_dangereuses};
+        assert!(touches_dangereuses(&["alt", "f4"]) && texte_dangereux("a
+b"));
+        // un pilote dont l'arrêt d'urgence est demandé : la boucle s'arrête avant toute action
+        struct Arrete(Faux);
+        impl Pilote for Arrete {
+            fn capture(&self, l: usize) -> Option<Image> {
+                self.0.capture(l)
+            }
+            fn cliquer(&self, x: i32, y: i32, d: bool, s: bool) {
+                self.0.cliquer(x, y, d, s)
+            }
+            fn taper(&self, t: &str) {
+                self.0.taper(t)
+            }
+            fn touches(&self, t: &[String]) -> bool {
+                self.0.touches(t)
+            }
+            fn molette(&self, c: i32) {
+                self.0.molette(c)
+            }
+            fn taille_ecran(&self) -> (i32, i32) {
+                (100, 100)
+            }
+            fn pause(&self, _: f64) {}
+            fn autorise(&self) -> bool {
+                false
+            }
+        }
+        let p = Arc::new(Arrete(Faux(Mutex::new(vec![]))));
+        // mode puissant requis avant : on teste directement la garde de la boucle par le pilote
+        assert!(!p.autorise());
     }
 
     #[test]

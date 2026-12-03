@@ -25,6 +25,7 @@ use crate::data::{Msg, Out};
 use crate::ia::{self, Echec, Requete};
 use crate::jarvis_link;
 use crate::pouvoirs::{self, Sortie};
+use crate::pilotage;
 use crate::securite;
 
 /// Nombre maximum d'outils proposés à l'IA pour une question.
@@ -679,6 +680,10 @@ pub fn repondre(d: Demande, sur_phrase: &mut dyn FnMut(&str) -> bool) -> Rep {
     let n = normaliser(&texte);
     if n.is_empty() {
         return rep("Oui ?", d.source == "voix");
+    }
+    // « stop » : arrêt d'urgence du pilotage du clavier et de la souris (entre deux actions)
+    if matches!(n.as_str(), "stop" | "arrete" | "arrete toi" | "stoppe" | "arrete tout") {
+        pilotage::demander_arret();
     }
 
     // 1. réponse à une question oui / non

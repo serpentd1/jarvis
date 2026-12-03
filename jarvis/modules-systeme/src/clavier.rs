@@ -25,8 +25,19 @@ impl Module for Clavier {
     fn installer(&self, reg: &mut Registre) {
         let c = self.controle.clone();
         reg.outil("taper_texte", "Tape du texte au clavier dans la fenêtre ouverte (là où est le curseur).", vec![("texte", Param::texte("le texte exact à taper"))], &["texte"], move |a| {
-            c.taper(&a.texte("texte").unwrap_or_default());
-            Resultat::dire("C'est écrit.")
+            let texte = a.texte("texte").unwrap_or_default();
+            let dangereux = jarvis_registre::pilotage::texte_dangereux(&texte);
+            let c2 = c.clone();
+            let faire = move || {
+                c2.debut();
+                c2.taper(&texte);
+                Resultat::dire("C'est écrit.")
+            };
+            // un retour à la ligne envoie « Entrée » : confirmation
+            if dangereux {
+                return Resultat::question("Ce texte contient un retour à la ligne, qui appuie sur Entrée. Je le tape ?", "D'accord, je ne tape rien.", faire);
+            }
+            faire()
         });
 
         let c = self.controle.clone();
@@ -43,10 +54,21 @@ impl Module for Clavier {
                     _ => n,
                 })
                 .collect();
-            if !c.raccourci(&noms) {
-                return Resultat::echec(format!("Je ne connais pas la touche « {touches} »."));
+            let c2 = c.clone();
+            let noms2 = noms.clone();
+            let t3 = touches.clone();
+            let faire = move || {
+                c2.debut();
+                if !c2.raccourci(&noms2) {
+                    return Resultat::echec(format!("Je ne connais pas la touche « {t3} »."));
+                }
+                Resultat::dire("C'est fait.")
+            };
+            // Entrée, Alt+F4 ou Suppr envoyées par Jarvis : confirmation (les touches inconnues sont refusées d'abord)
+            if jarvis_registre::pilotage::touches_dangereuses(&noms) && noms.iter().all(|n| crate::controle::code_touche(n).is_some()) {
+                return Resultat::question(format!("J'appuie sur {touches}. Tu confirmes ?"), "D'accord, je n'appuie pas.", faire);
             }
-            Resultat::dire("C'est fait.")
+            faire()
         });
 
         let c = self.controle.clone();
@@ -62,6 +84,7 @@ impl Module for Clavier {
                 let q = a.entier("quantite").filter(|q| *q != 0).unwrap_or(5);
                 let crans = q.clamp(1, 30) as i32;
                 let direction = normaliser(&a.texte("direction").unwrap_or_else(|| "bas".into()));
+                c.debut();
                 c.molette(if direction.starts_with("haut") || direction.starts_with("monte") { crans } else { -crans });
                 Resultat::dire("Voilà.")
             },
@@ -125,11 +148,27 @@ mod tests {
         assert_eq!(c.tapes.lock().unwrap()[0], "bonjour");
         assert_eq!(reg.executer("appuyer_touches", json!({"touches": "Contrôle + C"})).dire, "C'est fait.");
         assert_eq!(c.raccourcis.lock().unwrap()[0], vec!["ctrl", "c"]);
+        // Entrée, Alt+F4, Suppr et le texte avec retour à la ligne : rien n'est envoyé avant le « oui »
+        for t in ["entree", "alt + f4", "suppr"] {
+            let r = reg.executer("appuyer_touches", json!({"touches": t}));
+            assert!(r.confirmer.is_some() && r.dire.contains("confirmes"), "{t}");
+        }
+        let avant = c.raccourcis.lock().unwrap().len();
+        let r = reg.executer("appuyer_touches", json!({"touches": "entree"}));
+        assert_eq!(c.raccourcis.lock().unwrap().len(), avant);
+        assert_eq!((r.confirmer.unwrap())().dire, "C'est fait.");
+        assert_eq!(c.raccourcis.lock().unwrap().len(), avant + 1);
+        let r = reg.executer("taper_texte", json!({"texte": "a
+b"}));
+        assert!(r.confirmer.is_some() && c.tapes.lock().unwrap().len() == 1);
+        assert_eq!((r.confirmer.unwrap())().dire, "C'est écrit.");
+        assert_eq!(c.tapes.lock().unwrap()[1], "a
+b");
         let r = reg.executer("appuyer_touches", json!({"touches": "zzz"}));
         assert!(!r.ok);
         assert_eq!(r.dire, "Je ne connais pas la touche « zzz ».");
         assert_eq!(reg.executer("appuyer_touches", json!({"touches": "alt plus tab"})).dire, "C'est fait.");
-        assert_eq!(c.raccourcis.lock().unwrap()[1], vec!["alt", "tab"]);
+        assert_eq!(*c.raccourcis.lock().unwrap().last().unwrap(), vec!["alt", "tab"]);
     }
 
     #[test]

@@ -25,6 +25,9 @@ mod island_draw;
 mod jarvis_data;
 #[path = "../../registre/src/jeton.rs"]
 mod jeton; // le même fichier que le registre : jeton des API locales (X-Jarvis-Jeton)
+#[path = "../../registre/src/pilotage.rs"]
+mod pilotage; // idem : arrêt d'urgence et bandeau « Jarvis pilote »
+mod pilote;
 #[path = "../../registre/src/securite.rs"]
 mod securite; // idem : contenu non fiable, outils sensibles
 #[path = "../../registre/src/json_sur.rs"]
@@ -4971,6 +4974,7 @@ unsafe fn run(ile: Option<bool>) {
         cfg.ile.api_port = 47802.0;
     }
     let api_port = Arc::new(AtomicU32::new(if cfg.ile.api_on { cfg.ile.api_port.round() as u32 } else { 0 }));
+    pilote::demarrer(); // raccourci d'arrêt d'urgence + bandeau « Jarvis pilote »
     ia::charger(&cfg.mail.ollama_url);
     ia::regler_sans_local(cfg.sans_local);
     fichier_sans_voix(cfg.voix_demarrage);

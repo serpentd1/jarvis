@@ -37,6 +37,7 @@ pub mod fichier_sur;
 pub mod jeton;
 pub mod json_sur;
 pub mod journal;
+pub mod pilotage;
 pub mod pont;
 pub mod registre;
 pub mod resultat;

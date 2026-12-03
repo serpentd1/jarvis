@@ -98,6 +98,7 @@ Sécurité :
 - Windows, Program Files, ProgramData, la racine des disques… sont **interdits** en écriture.
 - PowerShell est **coupé après 30 s** ; les commandes dangereuses (formater, couper l'antivirus, télécharger, toucher au registre système…) sont **refusées**.
 - Tout est noté dans `%APPDATA%\Jarvis\donnees\actions.log`.
+- **Arrêt d'urgence du pilotage** (Jarvis qui tape au clavier, clique ou envoie des touches) : appuie sur **Ctrl+Alt+Échap** (raccourci global, fourni par la barre) ou dis **« stop »** : le pilotage s'arrête entre deux actions. Tant que Jarvis pilote, un **bandeau rouge « Jarvis pilote »** reste affiché en bas de l'écran (il laisse passer les clics). Les touches **Entrée**, **Alt+F4**, **Suppr** et un texte contenant un retour à la ligne demandent toujours ton « oui » avant d'être envoyés.
 - Fichiers sans chemin : dans `Documents\Jarvis` (les pages web dans `Documents\Jarvis\pages web`).
 - Pour tout couper : menu de l'icône → **Pouvoirs sur le PC**. Réglages fins dans `%APPDATA%\Jarvis\barre\config.json`, section `"pouvoirs"` : `actif`, `powershell`, `delai_powershell`, `dossier_travail`, `corbeille`, `chemins_interdits`.
 

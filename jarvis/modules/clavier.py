@@ -1,24 +1,41 @@
 """Clavier et défilement : « écris bonjour », « appuie sur entrée », « fais contrôle C », « descends »."""
 import re
 
-from core import controle
+from core import controle, pilotage
 from . import Resultat, nombre, normaliser
 
 
 def installer(ctx, reg):
     def taper_texte(texte: str):
-        controle.taper(texte)
-        return Resultat("C'est écrit.")
+        def faire():
+            pilotage.nouvelle_session()
+            controle.taper(texte)
+            return Resultat("C'est écrit.")
+
+        if pilotage.texte_dangereux(texte):         # un retour à la ligne appuie sur Entrée : confirmation
+            return Resultat("Ce texte contient un retour à la ligne, qui appuie sur Entrée. Je le tape ?",
+                            confirmer=faire, annuler="D'accord, je ne tape rien.")
+        return faire()
 
     def appuyer_touches(touches: str):
         noms = [normaliser(t) for t in re.split(r"\s*\+\s*|\s+plus\s+|\s+et\s+|\s+", touches.strip()) if t.strip()]
         noms = [{"controle": "ctrl", "control": "ctrl", "majuscule": "maj"}.get(n, n) for n in noms]
-        if not controle.raccourci(noms):
+        if any(controle.code_touche(n) is None for n in noms) or not noms:
             return Resultat(f"Je ne connais pas la touche « {touches} ».", ok=False)
-        return Resultat("C'est fait.")
+
+        def faire():
+            pilotage.nouvelle_session()
+            controle.raccourci(noms)
+            return Resultat("C'est fait.")
+
+        if pilotage.touches_dangereuses(noms):       # Entrée, Alt+F4, Suppr : confirmation
+            return Resultat(f"J'appuie sur {touches}. Tu confirmes ?", confirmer=faire,
+                            annuler="D'accord, je n'appuie pas.")
+        return faire()
 
     def defiler(direction: str = "bas", quantite: int = 5):
         crans = max(1, min(30, int(quantite or 5)))
+        pilotage.nouvelle_session()
         controle.molette(crans if normaliser(direction).startswith(("haut", "monte")) else -crans)
         return Resultat("Voilà.")
 

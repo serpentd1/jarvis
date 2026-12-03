@@ -15,7 +15,7 @@ from pathlib import Path
 
 import requests
 
-from core import controle, jeton, ollama
+from core import controle, jeton, ollama, pilotage
 from . import Resultat
 
 log = logging.getLogger("ecran")
@@ -151,6 +151,7 @@ def installer(ctx, reg):
         log.info("clic sur « %s » en (%d, %d)", element, x, y)
 
         def clic():
+            pilotage.nouvelle_session()
             controle.cliquer(x, y, droit=droit, double=double)
             return Resultat(f"J'ai cliqué sur {element}.")
         if RISQUE.search(element):
@@ -224,7 +225,10 @@ def installer(ctx, reg):
             return Resultat("Je ne pilote l'écran qu'avec le gros modèle NVIDIA (grande application, Paramètres, Modèle "
                             "de l'IA) : le petit modèle n'est pas assez précis pour cliquer à ta place.", ok=False)
         historique = historique if historique is not None else []
+        pilotage.nouvelle_session()                  # bandeau « Jarvis pilote » ; l'arrêt d'urgence compte depuis ici
         for n in range(etape, 15):
+            if not pilotage.autoriser():             # Ctrl+Alt+Échap ou « stop » : on s'arrête entre deux actions
+                return Resultat("J'arrête de piloter l'écran.")
             image = controle.capture(1280)
             messages = [{"role": "system", "content": CONSIGNE_ACTION},
                         {"role": "user", "content": f"Objectif : {objectif}\nDéjà fait : {'; '.join(historique[-8:]) or 'rien'}"
@@ -242,11 +246,14 @@ def installer(ctx, reg):
             log.info("action écran %d : %s %s", n + 1, nom, a)
             if nom == "fini":
                 return Resultat(str(a.get("reponse") or "C'est fait."))
-            if nom == "demander" or (nom == "cliquer" and RISQUE.search(str(a.get("quoi", "")))):
-                question = str(a.get("question") or f"Je vais cliquer sur {a.get('quoi')}.")
+            touches = [t.strip() for t in str(a.get("touches", "")).split("+") if t.strip()]
+            dangereux = (nom == "touches" and pilotage.touches_dangereuses(touches))                 or (nom == "taper" and pilotage.texte_dangereux(str(a.get("texte", ""))))
+            if nom == "demander" or (nom == "cliquer" and RISQUE.search(str(a.get("quoi", "")))) or dangereux:
+                question = str(a.get("question") or (f"Je vais envoyer cette touche ou ce texte : {nom} {a}. Tu confirmes ?"
+                                                     if dangereux else f"Je vais cliquer sur {a.get('quoi')}."))
 
                 def suite(nom=nom, a=a, n=n):
-                    if nom == "cliquer":
+                    if nom in ("cliquer", "touches", "taper"):
                         historique.append(faire(nom, a) + " (avec ton accord)")
                     else:
                         historique.append(f"l'utilisateur a dit oui à : {question}")

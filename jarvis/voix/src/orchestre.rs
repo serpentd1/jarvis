@@ -318,6 +318,10 @@ impl Jarvis {
         }
         let a_completer = self.question_a_completer.take();
         info!("Toi    : {texte}");
+        if est_stop(&texte) {
+            // « stop » dit à Jarvis : le pilotage du clavier et de la souris s'arrête aussi, entre deux actions
+            jarvis_registre::pilotage::demander_arret();
+        }
         if mode == Mode::Coupe && est_stop(&texte) {
             info!("Jarvis se tait");
             self.fin_sans_rien_dire();
@@ -492,6 +496,9 @@ impl Jarvis {
     }
 
     fn interrompre(&mut self, cause: Interruption) {
+        if matches!(cause, Interruption::Stop) {
+            jarvis_registre::pilotage::demander_arret(); // « stop » pendant qu'il agit : arrêt d'urgence du pilotage
+        }
         let Phase::Echange(ex) = std::mem::replace(&mut self.phase, Phase::Repos) else { return };
         let ex = *ex;
         self.ctx.bouche.stop();

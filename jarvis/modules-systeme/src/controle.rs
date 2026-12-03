@@ -88,6 +88,8 @@ pub trait Controle: Send + Sync {
     fn taper(&self, texte: &str);
     /// crans > 0 : vers le haut ; < 0 : vers le bas.
     fn molette(&self, crans: i32);
+    /// Début d'un pilotage (bandeau « Jarvis pilote », arrêt d'urgence) : rien dans les tests.
+    fn debut(&self) {}
 }
 
 /// Le vrai clavier et la vraie souris (SendInput).
@@ -120,10 +122,16 @@ impl Bureau {
 }
 
 impl Controle for Bureau {
+    fn debut(&self) {
+        jarvis_registre::pilotage::nouvelle_session();
+    }
+
     fn raccourci(&self, touches: &[String]) -> bool {
         match entrees_raccourci(touches) {
             Some(e) => {
-                Bureau::envoyer(&e);
+                if jarvis_registre::pilotage::autoriser() {
+                    Bureau::envoyer(&e);
+                }
                 true
             }
             None => false,
@@ -132,6 +140,9 @@ impl Controle for Bureau {
 
     fn taper(&self, texte: &str) {
         for c in texte.chars() {
+            if !jarvis_registre::pilotage::autoriser() {
+                return; // arrêt d'urgence : on s'arrête au milieu du texte
+            }
             if c == '\n' {
                 self.raccourci(&["entree".to_string()]);
                 continue;
@@ -142,7 +153,9 @@ impl Controle for Bureau {
     }
 
     fn molette(&self, crans: i32) {
-        Bureau::envoyer(&[Entree::Molette(120 * crans)]);
+        if jarvis_registre::pilotage::autoriser() {
+            Bureau::envoyer(&[Entree::Molette(120 * crans)]);
+        }
     }
 }
 

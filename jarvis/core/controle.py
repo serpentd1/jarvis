@@ -3,6 +3,8 @@ import ctypes
 import time
 from ctypes import wintypes
 
+from . import pilotage
+
 user32 = ctypes.windll.user32
 try:      # coordonnées en vrais pixels, même avec un zoom d'affichage à 125 % / 150 %
     ctypes.windll.shcore.SetProcessDpiAwareness(2)
@@ -77,6 +79,8 @@ def deplacer(x: int, y: int, duree: float = 0.25):
 
 
 def cliquer(x: int, y: int, droit: bool = False, double: bool = False):
+    if not pilotage.autoriser():           # arrêt d'urgence demandé : plus d'action
+        return
     deplacer(x, y)
     bas, haut = (DROIT_BAS, DROIT_HAUT) if droit else (GAUCHE_BAS, GAUCHE_HAUT)
     for _ in range(2 if double else 1):
@@ -86,6 +90,8 @@ def cliquer(x: int, y: int, droit: bool = False, double: bool = False):
 
 def molette(crans: int):
     """crans > 0 : vers le haut ; < 0 : vers le bas."""
+    if not pilotage.autoriser():
+        return
     _envoyer(_souris(MOLETTE, 120 * crans))
 
 
@@ -116,6 +122,8 @@ def raccourci(touches: list[str]) -> bool:
     codes = [code_touche(t) for t in touches]
     if not codes or None in codes:
         return False
+    if not pilotage.autoriser():
+        return True
     _envoyer(*[_touche(c) for c in codes], *[_touche(c, drapeaux=TOUCHE_HAUT) for c in reversed(codes)])
     return True
 
@@ -123,6 +131,8 @@ def raccourci(touches: list[str]) -> bool:
 def taper(texte: str):
     """Tape le texte dans la fenêtre active, caractère par caractère (accents compris)."""
     for caractere in texte:
+        if not pilotage.autoriser():       # arrêt d'urgence : on s'arrête au milieu du texte
+            return
         if caractere == "\n":
             raccourci(["entree"])
             continue
