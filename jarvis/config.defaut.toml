@@ -176,7 +176,7 @@ memoire = 30
 [whatsapp]
 # Quand tu dis « appelle … » pour une de ces personnes, Jarvis l'appelle avec WhatsApp sur le PC
 # (pas besoin de dire « avec WhatsApp »). Il te demande toujours « oui » avant d'appeler.
-# Écris le nom comme dans tes contacts WhatsApp. Exemple : contacts = ["Anaïs", "Maman"]
+# Écris le nom comme dans tes contacts WhatsApp. Exemple : contacts = ["Prénom", "+33 6 00 00 00 00"]
 contacts = []
 
 [mise_a_jour]

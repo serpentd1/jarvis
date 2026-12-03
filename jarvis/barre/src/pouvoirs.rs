@@ -938,7 +938,7 @@ fn contacts_whatsapp() -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// « Anaïs », « Anaïse », « Anays », « Anaisse » → la même clé (la transcription écrit les prénoms de mille façons).
+/// « Élise », « Elyse », « Élisse », « Elis » → la même clé (la transcription écrit les prénoms de mille façons).
 fn cle_prenom(s: &str) -> String {
     let s: String = sans_accents(s).to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect();
     let s = s.replace('y', "i").replace("ae", "ai").replace("ei", "ai").replace("ss", "s");
@@ -1603,11 +1603,11 @@ mod tests {
 
     #[test]
     fn contacts_whatsapp_reconnus() {
-        let toml = "[discord]\ncontacts = [\"Non\"]\n\n[whatsapp]\n# un commentaire\ncontacts = [\"Anaïs\", \"Tonton Paul\"]  # fin\n";
+        let toml = "[discord]\ncontacts = [\"Non\"]\n\n[whatsapp]\n# un commentaire\ncontacts = [\"Élise\", \"Tonton Paul\"]  # fin\n";
         let liste = lire_liste_toml(toml, "whatsapp", "contacts");
-        assert_eq!(liste, vec!["Anaïs".to_string(), "Tonton Paul".to_string()]);
-        for dit in ["anais", "Anaïs", "anays", "Anaïse", "anaisse"] {
-            assert_eq!(contact_whatsapp(dit, &liste).as_deref(), Some("Anaïs"), "{dit}");
+        assert_eq!(liste, vec!["Élise".to_string(), "Tonton Paul".to_string()]);
+        for dit in ["elise", "Élise", "elyse", "Élisse", "elis"] {
+            assert_eq!(contact_whatsapp(dit, &liste).as_deref(), Some("Élise"), "{dit}");
         }
         assert_eq!(contact_whatsapp("tonton paul", &liste).as_deref(), Some("Tonton Paul"));
         assert_eq!(contact_whatsapp("maman", &liste), None);

@@ -1346,10 +1346,10 @@ mod tests {
         assert!(pouvoirs::erreur_whatsapp("ERREUR:pas_d_appel:Moi", "x").contains("Moi"));
         let (o, a) = raccourci_local("appelle maman", "Appelle maman").unwrap();
         assert_eq!((o.as_str(), &a), ("appeler_telephone", &json!({"a": "maman"})));
-        // la transcription écrit souvent « Appel Anaïs » pour « Appelle Anaïs »
-        let (o, a) = raccourci_local("appel anais", "Appel Anaïs").unwrap();
-        assert_eq!((o.as_str(), &a), ("appeler_telephone", &json!({"a": "anais"})));
-        assert_eq!(pouvoirs::contact_whatsapp("anais", &["Anaïs".to_string()]).as_deref(), Some("Anaïs"));
+        // la transcription écrit souvent « Appel Élise » pour « Appelle Élise »
+        let (o, a) = raccourci_local("appel elise", "Appel Élise").unwrap();
+        assert_eq!((o.as_str(), &a), ("appeler_telephone", &json!({"a": "elise"})));
+        assert_eq!(pouvoirs::contact_whatsapp("elise", &["Élise".to_string()]).as_deref(), Some("Élise"));
     }
 
     #[test]
