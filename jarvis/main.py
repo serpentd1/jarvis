@@ -396,48 +396,63 @@ class Jarvis:
 
         micro_ouvert = False
         avant = deque(maxlen=int(2.0 * FREQ / BLOC))
+        erreurs_de_suite, derniere_erreur = 0, 0.0
         while not self.etat.quitter.is_set():
-            if self.micro and getattr(self, "_micro_demande", None) is not None:
-                self._appliquer_micro()
-                self.mot.reinitialiser()
-                avant.clear()
-            if self.micro and self.etat.micro != micro_ouvert:
-                (self.micro.demarrer if self.etat.micro else self.micro.pause)()
-                micro_ouvert = self.etat.micro
-                self.mot.reinitialiser()
-                avant.clear()
-                log.info("Micro %s", "allumé" if micro_ouvert else "coupé")
-                self.etat.changer(self.etat.etat)
-            if self.voix and not self.etat.annonces.empty():
-                phrase = self.etat.annonces.get_nowait()
-                self.etat.changer("parle", phrase)
-                interrompu = self.parler(phrase)
-                self.etat.changer("repos")
-                if interrompu and self.stop_entendu:
-                    pass                              # « stop » pendant l'annonce : il se tait, et c'est tout
-                elif interrompu and self.coupure:     # annonce coupée par ta voix
-                    self._noter_coupure(phrase)
-                    self.ecouter("coupe", self.coupure)
-                elif interrompu:
+            try:
+                if self.micro and getattr(self, "_micro_demande", None) is not None:
+                    self._appliquer_micro()
+                    self.mot.reinitialiser()
+                    avant.clear()
+                if self.micro and self.etat.micro != micro_ouvert:
+                    (self.micro.demarrer if self.etat.micro else self.micro.pause)()
+                    micro_ouvert = self.etat.micro
+                    self.mot.reinitialiser()
+                    avant.clear()
+                    log.info("Micro %s", "allumé" if micro_ouvert else "coupé")
+                    self.etat.changer(self.etat.etat)
+                if self.voix and not self.etat.annonces.empty():
+                    phrase = self.etat.annonces.get_nowait()
+                    self.etat.changer("parle", phrase)
+                    interrompu = self.parler(phrase)
+                    self.etat.changer("repos")
+                    if interrompu and self.stop_entendu:
+                        pass                              # « stop » pendant l'annonce : il se tait, et c'est tout
+                    elif interrompu and self.coupure:     # annonce coupée par ta voix
+                        self._noter_coupure(phrase)
+                        self.ecouter("coupe", self.coupure)
+                    elif interrompu:
+                        self.ecouter()
+                    elif micro_ouvert and self.etat.annonces.empty() and float(self.cfg["micro"]["conversation"]) > 0:
+                        self.ecouter("annonce")           # « réponds-lui que… » sans redire « Hey Jarvis »
+                    continue
+                if self.etat.ecouter_maintenant.is_set():
+                    self.etat.ecouter_maintenant.clear()
                     self.ecouter()
-                elif micro_ouvert and self.etat.annonces.empty() and float(self.cfg["micro"]["conversation"]) > 0:
-                    self.ecouter("annonce")           # « réponds-lui que… » sans redire « Hey Jarvis »
-                continue
-            if self.etat.ecouter_maintenant.is_set():
-                self.etat.ecouter_maintenant.clear()
-                self.ecouter()
-                continue
-            if not micro_ouvert:
-                time.sleep(0.2)
-                continue
-            bloc = self.micro.bloc(0.25)
-            if bloc is not None:
-                avant.append(bloc)
-            if bloc is not None and self.mot.entendu(bloc):
-                log.info("« Hey Jarvis » entendu")
-                self.mot.reinitialiser()
-                self.ecouter(avant=list(avant))
-                avant.clear()
+                    continue
+                if not micro_ouvert:
+                    time.sleep(0.2)
+                    continue
+                bloc = self.micro.bloc(0.25)
+                if bloc is not None:
+                    avant.append(bloc)
+                if bloc is not None and self.mot.entendu(bloc):
+                    log.info("« Hey Jarvis » entendu")
+                    self.mot.reinitialiser()
+                    self.ecouter(avant=list(avant))
+                    avant.clear()
+            except Exception:  # noqa: BLE001 - KeyboardInterrupt et SystemExit passent : Jarvis s'arrête normalement
+                # Une erreur dans un tour ne tue pas Jarvis : traceback complet dans le journal, puis on reprend la boucle
+                # (le micro, la transcription, la voix et le cerveau déjà chargés sont gardés : rien n'est rechargé).
+                maintenant = time.monotonic()
+                erreurs_de_suite = erreurs_de_suite + 1 if maintenant - derniere_erreur < 10 else 1
+                derniere_erreur = maintenant
+                log.exception("Erreur dans la boucle principale (%d de suite) : Jarvis continue", erreurs_de_suite)
+                try:
+                    self.etat.changer("repos")
+                except Exception:  # noqa: BLE001
+                    pass
+                # anti-boucle folle : pause qui grandit si les erreurs s'enchaînent (0,5 s, 1 s… 5 s au plus)
+                self.etat.quitter.wait(min(0.5 * erreurs_de_suite, 5.0))
 
     def ecouter(self, mode: str = "normal", avant=None):
         """mode : "normal" (après « Hey Jarvis »), "question" (Jarvis attend oui/non),
