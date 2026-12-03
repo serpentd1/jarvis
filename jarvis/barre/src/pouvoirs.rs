@@ -123,6 +123,11 @@ fn question(texte: String, action: Action) -> Sortie {
     Sortie::Question(id, texte)
 }
 
+/// Pose une question oui/non pour une action déjà prête (utilisé par le cerveau : contenu non fiable).
+pub fn demander(texte: String, action: Action) -> Sortie {
+    question(texte, action)
+}
+
 /// Réponse à une question : `oui` exécute l'action en attente, `non` l'oublie.
 pub fn confirmer(id: u64, oui: bool) -> Sortie {
     let action = avec(|e| e.attente.remove(&id));

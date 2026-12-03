@@ -89,10 +89,9 @@ impl Module for Mails {
         reg.contexte(move |_| match selection(&c) {
             None => String::new(),
             Some(s) => format!(
-                "L'UTILISATEUR REGARDE en ce moment, dans la barre, le mail n°{} de {} (« {} ») : « ce mail », « résume-le » parlent de celui-là (outil resumer_mail).",
+                "L'UTILISATEUR REGARDE en ce moment, dans la barre, le mail n°{} {} : « ce mail », « résume-le » parlent de celui-là (outil resumer_mail).",
                 get_ou_none(&s, "n"),
-                get_ou_none(&s, "de"),
-                get_ou_none(&s, "sujet")
+                jarvis_registre::securite::non_fiable("mail", &format!("de {} (« {} »)", get_ou_none(&s, "de"), get_ou_none(&s, "sujet")))
             ),
         });
         let c = ctx.clone();

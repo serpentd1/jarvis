@@ -12,7 +12,7 @@ import time
 from collections import deque
 from datetime import datetime
 
-from . import Resultat, normaliser
+from . import Resultat, normaliser, securite
 
 log = logging.getLogger("discord")
 INSTALLER_EXTENSION = ("Je ne vois pas encore Discord : il faut installer l'extension Chrome de Jarvis. "
@@ -110,8 +110,8 @@ def installer(ctx, reg):
             lignes = ["DISCORD : extension Chrome connectée. Pour envoyer ou répondre à un message privé, appelle "
                       "l'outil repondre_discord."]
         if messages:
-            lignes.append("Messages privés reçus : " + " ; ".join(
-                f"{m['heure']} {m['auteur']} : « {m['texte'][:120]} »" for m in list(messages)[-6:]))
+            lignes.append("Messages privés reçus : " + securite.non_fiable("discord", " ; ".join(
+                f"{m['heure']} {m['auteur']} : « {m['texte'][:120]} »" for m in list(messages)[-6:])))
         elif ctx.pont.connecte:
             lignes.append("Aucun message privé reçu depuis le lancement de Jarvis.")
         return "\n".join(lignes)

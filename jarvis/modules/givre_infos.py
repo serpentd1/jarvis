@@ -5,7 +5,7 @@ import logging
 import re
 from datetime import date, timedelta
 
-from . import Resultat, masquer_codes, normaliser
+from . import Resultat, masquer_codes, normaliser, securite
 
 log = logging.getLogger("givre_infos")
 JOURS = ["lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi", "dimanche"]
@@ -141,9 +141,9 @@ def resume(e: dict) -> str:
         if not p.get("notes_masquees") and p.get("moyenne_generale"):
             L.append(f"  Moyenne générale : {p['moyenne_generale']}.")
         for msg in (p.get("messages_non_lus") or [])[:5]:
-            L.append(f"  Message Pronote non lu de {msg.get('de')} : « {msg.get('sujet')} » ({msg.get('quand', '')}).")
+            L.append(securite.non_fiable("pronote", f"  Message Pronote non lu de {msg.get('de')} : « {msg.get('sujet')} » ({msg.get('quand', '')})."))
         for act in (p.get("actualites_non_lues") or [])[:3]:
-            L.append(f"  Actualité non lue : « {act.get('titre')} » de {act.get('de')} : {str(act.get('texte', ''))[:150]}")
+            L.append(securite.non_fiable("pronote", f"  Actualité non lue : « {act.get('titre')} » de {act.get('de')} : {str(act.get('texte', ''))[:150]}"))
     elif p.get("desactive"):
         L.append("PRONOTE : désactivé par l'utilisateur. N'en parle pas et ne propose pas de le connecter.")
     else:
@@ -157,7 +157,7 @@ def resume(e: dict) -> str:
     elif mails:
         L.append(f"MAILS IMPORTANTS ({e.get('mails_non_lus', len(mails))} mails non lus en tout) :")
         for x in mails[:8]:
-            L.append(f"  n°{x.get('n')} [{x.get('niveau')}] de {x.get('de')} le {x.get('date')} : « {x.get('sujet')} » — {str(x.get('extrait', ''))[:140]}")
+            L.append(securite.non_fiable("mail", f"  n°{x.get('n')} [{x.get('niveau')}] de {x.get('de')} le {x.get('date')} : « {x.get('sujet')} » — {str(x.get('extrait', ''))[:140]}"))
     else:
         L.append(f"MAILS : aucun mail important ({e.get('mails_non_lus', 0)} non lus en tout).")
 
@@ -177,16 +177,16 @@ def resume(e: dict) -> str:
 
     discord = [d for d in (e.get("discord") or []) if est_message_prive(d.get("de", ""))]
     if discord:
-        L.append("DISCORD, derniers messages privés reçus : " + " ; ".join(
+        L.append("DISCORD, derniers messages privés reçus : " + securite.non_fiable("discord", " ; ".join(
             f"{d.get('heure')} {nettoyer_nom(d.get('de'))} : « {nettoyer_nom(d.get('texte', ''))[:120]} »"
-            for d in discord[:6]) + ".")
+            for d in discord[:6])) + ".")
     elif e.get("discord_non_lus_chrome"):
         L.append(f"DISCORD : {e['discord_non_lus_chrome']} message(s) non lu(s) dans Chrome.")
 
     tel = e.get("telephone")
     if isinstance(tel, list) and tel:
         L.append("TÉLÉPHONE (reçu par « Mobile connecté », du plus récent au plus ancien) : "
-                 + " ; ".join(element_telephone(t) for t in tel[:8]) + ".")
+                 + securite.non_fiable("notifications", " ; ".join(element_telephone(t) for t in tel[:8])) + ".")
     elif isinstance(tel, dict):
         L.append("TÉLÉPHONE : rien reçu (le téléphone n'est pas relié par « Mobile connecté », "
                  "ou ses notifications ne sont pas activées).")

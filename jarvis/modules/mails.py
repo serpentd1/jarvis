@@ -4,7 +4,7 @@ import re
 import time
 
 from core import ollama
-from . import Resultat, normaliser
+from . import Resultat, normaliser, securite
 
 VALIDITE_SELECTION = 300      # « ce mail » = celui ouvert dans l'île il y a moins de 5 min
 
@@ -57,8 +57,9 @@ def installer(ctx, reg):
         s = selection()
         if not s:
             return ""
-        return (f"L'UTILISATEUR REGARDE en ce moment, dans la barre, le mail n°{s.get('n')} de {s.get('de')} "
-                f"(« {s.get('sujet')} ») : « ce mail », « résume-le » parlent de celui-là (outil resumer_mail).")
+        return (f"L'UTILISATEUR REGARDE en ce moment, dans la barre, le mail n°{s.get('n')} "
+                + securite.non_fiable("mail", f"de {s.get('de')} (« {s.get('sujet')} »)")
+                + " : « ce mail », « résume-le » parlent de celui-là (outil resumer_mail).")
 
     reg.contexte(contexte)
     reg.outil("resumer_mail", "Résume un mail, ou répond à une question sur un mail (que répondre, est-ce important…).",

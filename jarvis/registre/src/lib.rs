@@ -40,6 +40,7 @@ pub mod journal;
 pub mod pont;
 pub mod registre;
 pub mod resultat;
+pub mod securite;
 pub mod stockage;
 pub mod temps;
 pub mod texte;
