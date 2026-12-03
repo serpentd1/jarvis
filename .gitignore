@@ -30,3 +30,6 @@ __pycache__/
 *.exe
 *.log
 graphify-out/
+*.verrou
+*.tmp
+*.corrompu*

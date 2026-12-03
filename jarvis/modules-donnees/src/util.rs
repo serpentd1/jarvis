@@ -78,9 +78,15 @@ pub fn lire_texte(chemin: &Path) -> std::io::Result<String> {
     Ok(std::fs::read_to_string(chemin)?.replace("\r\n", "\n"))
 }
 
-/// `Path.write_text(texte, encoding="utf-8")` sous Windows : chaque `\n` devient `\r\n`.
+/// `Path.write_text(texte, encoding="utf-8")` sous Windows : chaque `\n` devient `\r\n`. Écriture atomique
+/// (fichier temporaire + rename) et verrou du fichier : voir `jarvis_registre::fichier_sur`.
 pub fn ecrire_texte(chemin: &Path, texte: &str) -> std::io::Result<()> {
-    std::fs::write(chemin, texte.replace('\n', "\r\n"))
+    jarvis_registre::fichier_sur::ecrire_atomique(chemin, texte.replace('\n', "\r\n").as_bytes(), true)
+}
+
+/// Comme `ecrire_texte`, pour un appelant qui tient déjà `fichier_sur::avec_verrou(chemin, ..)`.
+pub fn ecrire_texte_verrouille(chemin: &Path, texte: &str) -> std::io::Result<()> {
+    jarvis_registre::fichier_sur::ecrire_atomique(chemin, texte.replace('\n', "\r\n").as_bytes(), false)
 }
 
 /// `str.splitlines()` (suffisant pour nos fichiers : `\n`, `\r\n`, `\r`).

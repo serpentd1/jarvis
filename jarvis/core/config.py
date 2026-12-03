@@ -48,6 +48,13 @@ DEFAUTS = {
 def ecrire_valeur(section: str, cle: str, valeur):
     """Change une valeur dans config.toml (texte, nombre ou oui/non) en gardant les commentaires."""
     import re
+    from . import atomique
+    with atomique.verrou(FICHIER_CONFIG):         # lire, changer, écrire : un seul écrivain à la fois (ce Python et JarvisVoix)
+        _ecrire_valeur(re, section, cle, valeur)
+
+
+def _ecrire_valeur(re, section: str, cle: str, valeur):
+    from . import atomique
     lignes = FICHIER_CONFIG.read_text(encoding="utf-8").splitlines()
     if isinstance(valeur, bool):
         litteral = "true" if valeur else "false"
@@ -73,7 +80,7 @@ def ecrire_valeur(section: str, cle: str, valeur):
                 break
         else:
             lignes.insert(debut + 1, nouvelle)
-    FICHIER_CONFIG.write_text("\n".join(lignes) + "\n", encoding="utf-8")
+    atomique.ecrire_atomique(FICHIER_CONFIG, "\n".join(lignes) + "\n", verrouiller=False)
 
 
 def charger() -> dict:
@@ -84,7 +91,8 @@ def charger() -> dict:
     defaut = RACINE / "config.defaut.toml"
     if not FICHIER_CONFIG.exists() and defaut.exists():
         try:
-            FICHIER_CONFIG.write_bytes(defaut.read_bytes())
+            from . import atomique
+            atomique.ecrire_atomique(FICHIER_CONFIG, defaut.read_bytes())
         except OSError:
             pass
     if FICHIER_CONFIG.exists():

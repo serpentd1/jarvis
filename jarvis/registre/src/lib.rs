@@ -33,6 +33,7 @@
 pub mod ctx;
 pub mod duree;
 pub mod http;
+pub mod fichier_sur;
 pub mod jeton;
 pub mod json_sur;
 pub mod journal;

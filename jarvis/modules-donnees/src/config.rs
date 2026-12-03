@@ -2,7 +2,7 @@
 //! commentaires, et le prompt systeme. Le fichier est `JARVIS_CONFIG` s'il est defini, sinon `config.toml` dans le
 //! dossier de Jarvis.
 
-use crate::util::{ecrire_texte, lignes, lire_texte, py_str};
+use crate::util::{ecrire_texte, ecrire_texte_verrouille, lignes, lire_texte, py_str};
 use jarvis_registre::Ctx;
 use serde_json::{Map, Value, json};
 use std::path::PathBuf;
@@ -84,7 +84,12 @@ pub fn charger(ctx: &Ctx) -> Value {
 /// `config.ecrire_valeur` : change une valeur dans config.toml (texte, nombre ou oui/non) en gardant les commentaires.
 pub fn ecrire_valeur(ctx: &Ctx, section: &str, cle: &str, valeur: &Value) -> std::io::Result<()> {
     let fichier = fichier_config(ctx);
-    let mut l = lignes(&lire_texte(&fichier)?);
+    // lire, changer, écrire sous le verrou du fichier (le Python écrit aussi config.toml), écriture atomique
+    jarvis_registre::fichier_sur::avec_verrou(&fichier, || ecrire_valeur_verrouille(&fichier, section, cle, valeur))
+}
+
+fn ecrire_valeur_verrouille(fichier: &std::path::Path, section: &str, cle: &str, valeur: &Value) -> std::io::Result<()> {
+    let mut l = lignes(&lire_texte(fichier)?);
     let litteral = match valeur {
         Value::Bool(b) => b.to_string(),
         Value::Number(n) => n.to_string(),
@@ -122,7 +127,7 @@ pub fn ecrire_valeur(ctx: &Ctx, section: &str, cle: &str, valeur: &Value) -> std
             }
         }
     }
-    ecrire_texte(&fichier, &(l.join("\n") + "\n"))
+    ecrire_texte_verrouille(fichier, &(l.join("\n") + "\n"))
 }
 
 /// `config.prompt_systeme()` : le prompt de l'IA (lignes `#` retirees) ; copie le defaut s'il manque.
