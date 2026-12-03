@@ -994,7 +994,8 @@ pub fn exists() -> bool {
 }
 
 pub fn load() -> Config {
-    let mut c: Config = std::fs::read_to_string(dir().join("config.json")).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default();
+    // config.json abîmé : mis de côté en .corrompu, puis la sauvegarde .bak, puis les réglages par défaut
+    let mut c: Config = crate::json_sur::lire(&dir().join("config.json"), &|s| serde_json::from_str(s).ok(), &|m| crate::sys::log(m)).unwrap_or_default();
     // anciens réglages (tous les onglets visibles) : on passe aux onglets utiles par défaut, une seule fois
     if c.ile.tabs_v < 2 {
         let i = &mut c.ile;
@@ -1021,10 +1022,7 @@ pub fn load() -> Config {
 
 pub fn save(c: &Config) {
     if let Ok(s) = serde_json::to_string_pretty(c) {
-        let p = dir().join("config.json");
-        let tmp = p.with_extension("tmp");
-        if std::fs::write(&tmp, s).is_ok() {
-            let _ = std::fs::rename(&tmp, &p);
-        }
+        // atomique, garde config.json.bak, ne remplace jamais le fichier par un contenu vide
+        crate::json_sur::ecrire(&dir().join("config.json"), &s, true, &|m| crate::sys::log(m));
     }
 }

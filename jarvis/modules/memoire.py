@@ -19,7 +19,7 @@ import threading
 import time
 from pathlib import Path
 
-from core import ollama
+from core import jsonsur, ollama
 from . import Resultat, normaliser
 
 # Souvenirs qui parlent de notes scolaires (cachés quand l'utilisateur masque ses notes dans l'île).
@@ -423,7 +423,7 @@ def installer(ctx, reg):
     ancien = Path(stockage_mod.DOSSIER) / "memoire.json"
     if not base._notes() and ancien.exists():     # 1re fois : l'ancienne mémoire devient un coffre Obsidian
         try:
-            vieux = json.loads(ancien.read_text(encoding="utf-8"))
+            vieux = jsonsur.lire(ancien, {})
             with base as d:
                 d["noeuds"] = vieux.get("noeuds") or d["noeuds"]
                 d["liens"] = vieux.get("liens") or []
@@ -437,17 +437,13 @@ def installer(ctx, reg):
         return stockage_mod.DOSSIER / "memoire.sauvegarde.json"
 
     def lire_sauvegarde():
-        try:
-            return json.loads(chemin_sauvegarde().read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            return None
+        return jsonsur.lire(chemin_sauvegarde(), None)
 
     def sauvegarder_tout(d):
         """Photo complète de la mémoire avant un grand rangement : « annule le rangement » la remet telle quelle."""
         try:
-            stockage_mod.DOSSIER.mkdir(parents=True, exist_ok=True)
-            chemin_sauvegarde().write_text(json.dumps({"date": time.time(), "complet": True, "noeuds": d["noeuds"],
-                                                       "liens": d["liens"]}, ensure_ascii=False), encoding="utf-8")
+            jsonsur.ecrire(chemin_sauvegarde(), {"date": time.time(), "complet": True, "noeuds": d["noeuds"],
+                                                 "liens": d["liens"]}, indent=None)
         except OSError:
             log.warning("mémoire : sauvegarde avant rangement impossible")
 
@@ -477,8 +473,7 @@ def installer(ctx, reg):
         d["liens"] = [l for l in d["liens"] if l["a"] not in ids and l["b"] not in ids]
         if sauvegarde:
             try:
-                stockage_mod.DOSSIER.mkdir(parents=True, exist_ok=True)
-                chemin_sauvegarde().write_text(json.dumps(avant, ensure_ascii=False), encoding="utf-8")
+                jsonsur.ecrire(chemin_sauvegarde(), avant, indent=None)
             except OSError:
                 log.warning("mémoire : sauvegarde avant nettoyage impossible")
         return len(ids) - fusionnes, fusionnes

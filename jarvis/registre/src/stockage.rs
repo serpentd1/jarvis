@@ -16,7 +16,8 @@ impl Stockage {
     /// Ouvre `<dossier>/<nom>.json` (crée rien tant qu'on n'enregistre pas). `defaut` si le fichier manque ou est illisible.
     pub fn ouvrir(dossier: &Path, nom: &str, defaut: Value) -> Stockage {
         let chemin = dossier.join(format!("{nom}.json"));
-        let donnees = std::fs::read_to_string(&chemin).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(defaut);
+        // fichier abîmé : mis de côté en .corrompu, puis la sauvegarde .bak, puis `defaut` (crate::json_sur)
+        let donnees = crate::json_sur::lire(&chemin, &|t| serde_json::from_str(t).ok(), &|m| crate::journal::erreur(m)).unwrap_or(defaut);
         Stockage { chemin, donnees: Mutex::new(donnees) }
     }
 
@@ -43,8 +44,9 @@ impl Stockage {
         if d.serialize(&mut s).is_err() {
             return;
         }
-        let tmp = self.chemin.with_extension("tmp");
-        if std::fs::write(&tmp, &tampon).is_ok() && std::fs::rename(&tmp, &self.chemin).is_err() {
+        // atomique, garde le .bak, refuse un contenu vide
+        let texte = String::from_utf8_lossy(&tampon).to_string();
+        if !crate::json_sur::ecrire(&self.chemin, &texte, true, &|m| crate::journal::erreur(m)) {
             crate::journal::erreur(&format!("stockage {} non enregistré", self.chemin.display()));
         }
     }

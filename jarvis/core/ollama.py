@@ -3,7 +3,6 @@
 ou une clé d'API collée dans ses réglages (gratuite d'abord, puis payante).
 Si la barre ne répond pas, Jarvis retombe sur Ollama directement (ancien comportement, en secours).
 """
-import json
 import logging
 import os
 import re
@@ -14,7 +13,7 @@ from pathlib import Path
 
 import requests
 
-from . import config, jeton
+from . import config, jeton, jsonsur
 
 log = logging.getLogger("ollama")
 SANS_FENETRE = 0x08000000
@@ -96,9 +95,8 @@ def _noter_lancement(pid: int, exe: str) -> None:
     """Note l'Ollama lancé par Jarvis (%APPDATA%\\Jarvis\\ollama-lance-par-jarvis.json) : quand l'utilisateur
     coupe l'IA depuis l'île, la barre lit ce fichier et l'arrête (elle vérifie que le PID est bien un Ollama)."""
     try:
-        config.DONNEES.mkdir(parents=True, exist_ok=True)
-        (config.DONNEES / "ollama-lance-par-jarvis.json").write_text(
-            json.dumps({"pid": pid, "exe": exe}), encoding="utf-8")
+        jsonsur.ecrire(config.DONNEES / "ollama-lance-par-jarvis.json", {"pid": pid, "exe": exe},
+                       indent=None, garder_bak=False)
     except Exception:  # noqa: BLE001
         log.exception("Impossible de noter le PID d'Ollama")
 

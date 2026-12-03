@@ -610,13 +610,12 @@ impl Mem {
     }
 
     fn lire_sauvegarde(&self) -> Option<Value> {
-        std::fs::read_to_string(self.chemin_sauvegarde()).ok().and_then(|t| serde_json::from_str(&t).ok())
+        jarvis_registre::json_sur::lire(&self.chemin_sauvegarde(), &|t| serde_json::from_str(t).ok(), &|m| self.ctx.erreur(m))
     }
 
     fn ecrire_sauvegarde(&self, v: &Value) -> bool {
         let chemin = self.chemin_sauvegarde();
-        let _ = std::fs::create_dir_all(chemin.parent().unwrap());
-        std::fs::write(chemin, v.to_string()).is_ok()
+        jarvis_registre::json_sur::ecrire(&chemin, &v.to_string(), true, &|m| self.ctx.erreur(m))
     }
 
     /// Photo complete de la memoire avant un grand rangement : « annule le rangement » la remet telle quelle.

@@ -25,6 +25,8 @@ mod island_draw;
 mod jarvis_data;
 #[path = "../../registre/src/jeton.rs"]
 mod jeton; // le même fichier que le registre : jeton des API locales (X-Jarvis-Jeton)
+#[path = "../../registre/src/json_sur.rs"]
+mod json_sur; // idem : lecture/écriture sûres des JSON (.corrompu, .bak, écriture atomique)
 mod jarvis_link;
 mod preview;
 mod pai;

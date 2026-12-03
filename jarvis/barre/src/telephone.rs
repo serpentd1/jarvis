@@ -189,7 +189,7 @@ fn avec<R>(f: impl FnOnce(&mut Etat) -> R) -> R {
     let e = g.get_or_insert_with(Etat::default);
     if !e.charge {
         e.charge = true;
-        e.appareils = std::fs::read_to_string(fichier()).ok().and_then(|s| serde_json::from_str::<Fichier>(&s).ok()).unwrap_or_default().appareils;
+        e.appareils = crate::json_sur::lire(&fichier(), &|s| serde_json::from_str::<Fichier>(s).ok(), &|m| crate::sys::log(m)).unwrap_or_default().appareils;
     }
     f(e)
 }
@@ -200,7 +200,7 @@ fn fichier() -> PathBuf {
 
 fn enregistrer(e: &Etat) {
     if let Ok(s) = serde_json::to_string_pretty(&Fichier { appareils: e.appareils.clone() }) {
-        let _ = std::fs::write(fichier(), s);
+        crate::json_sur::ecrire(&fichier(), &s, true, &|m| crate::sys::log(m));
     }
 }
 

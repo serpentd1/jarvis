@@ -12,6 +12,7 @@ import time
 
 import psutil
 
+from core import jsonsur
 from core.config import DONNEES
 from . import Resultat, normaliser
 
@@ -36,7 +37,7 @@ class Index:
         self.alias = {normaliser(k): v for k, v in alias.items()}
         self.pret = threading.Event()
         try:
-            self._remplir(json.loads(CACHE.read_text(encoding="utf-8")))
+            self._remplir(jsonsur.lire(CACHE, []))
         except Exception:  # noqa: BLE001
             pass
         threading.Thread(target=self.actualiser, daemon=True, name="index-applis").start()
@@ -52,8 +53,8 @@ class Index:
             donnees = [donnees] if isinstance(donnees, dict) else donnees
             liste = [{"nom": d["Name"], "id": d["AppID"]} for d in donnees if d.get("Name")]
             self._remplir(liste)
-            CACHE.parent.mkdir(parents=True, exist_ok=True)
-            CACHE.write_text(json.dumps(liste, ensure_ascii=False), encoding="utf-8")
+            if liste:                                  # jamais de cache vide par-dessus un bon cache
+                jsonsur.ecrire(CACHE, liste, indent=None, garder_bak=False)
             log.info("%d applications trouvées dans le menu Démarrer", len(self.applis))
         except Exception:  # noqa: BLE001
             log.exception("liste des applications illisible")
