@@ -65,31 +65,33 @@ def windows(action: str, valeur: float = 0):
 # ── volume de Windows ────────────────────────────────────────────────────────
 
 def volume_windows(action: str, valeur=None):
-    import comtypes
+    """Volume général de Windows. Tout le COM (pycaw) passe par le fil dédié de com_fil : jamais d'objet COM
+    utilisé ou libéré depuis un autre fil (erreur 0x8001010e)."""
+    from .com_fil import executer_com
+    return executer_com(_volume_windows, action, valeur)
+
+
+def _volume_windows(action: str, valeur=None):
     from pycaw.pycaw import AudioUtilities
-    comtypes.CoInitialize()
-    try:
-        vol = AudioUtilities.GetSpeakers().EndpointVolume
-        actuel = round(vol.GetMasterVolumeLevelScalar() * 100)
-        if action == "couper":
-            vol.SetMute(1, None)
-            return "Son coupé."
-        if action == "remettre":
-            vol.SetMute(0, None)
-            return f"Son remis, à {actuel} %."
-        if action == "niveau":
-            return f"Le volume est à {actuel} %."
-        if action in ("monter", "baisser"):
-            pas = float(valeur) if valeur else 10
-            cible = actuel + pas if action == "monter" else actuel - pas
-        else:
-            cible = float(valeur if valeur is not None else actuel)
-        cible = max(0, min(100, cible))
+    vol = AudioUtilities.GetSpeakers().EndpointVolume
+    actuel = round(vol.GetMasterVolumeLevelScalar() * 100)
+    if action == "couper":
+        vol.SetMute(1, None)
+        return "Son coupé."
+    if action == "remettre":
         vol.SetMute(0, None)
-        vol.SetMasterVolumeLevelScalar(cible / 100, None)
-        return f"Volume à {round(cible)} %."
-    finally:
-        comtypes.CoUninitialize()
+        return f"Son remis, à {actuel} %."
+    if action == "niveau":
+        return f"Le volume est à {actuel} %."
+    if action in ("monter", "baisser"):
+        pas = float(valeur) if valeur else 10
+        cible = actuel + pas if action == "monter" else actuel - pas
+    else:
+        cible = float(valeur if valeur is not None else actuel)
+    cible = max(0, min(100, cible))
+    vol.SetMute(0, None)
+    vol.SetMasterVolumeLevelScalar(cible / 100, None)
+    return f"Volume à {round(cible)} %."
 
 
 # ── volume d'une seule appli (mélangeur de volume de Windows) ────────────────
@@ -116,41 +118,41 @@ def morceaux_appli(appli: str) -> list[str]:
 
 
 def volume_appli_windows(appli: str, action: str, valeur=None) -> str:
-    """Change le volume d'une appli (Chrome, Discord, Spotify…) sans toucher aux autres."""
-    import comtypes
+    """Change le volume d'une appli (Chrome, Discord, Spotify…) sans toucher aux autres (fil COM dédié, voir com_fil)."""
+    from .com_fil import executer_com
+    return executer_com(_volume_appli_windows, appli, action, valeur)
+
+
+def _volume_appli_windows(appli: str, action: str, valeur=None) -> str:
     from pycaw.pycaw import AudioUtilities
     morceaux = morceaux_appli(appli)
-    comtypes.CoInitialize()
-    try:
-        sessions = []
-        for s in AudioUtilities.GetAllSessions():
-            if s.Process is None:
-                continue
-            nom = s.Process.name().lower().removesuffix(".exe")
-            if any(m and m in nom for m in morceaux):
-                sessions.append(s)
-        if not sessions:
-            return ""
-        vols = [s.SimpleAudioVolume for s in sessions]
-        actuel = round(max(v.GetMasterVolume() for v in vols) * 100)
-        if action == "niveau":
-            return f"{appli} est à {actuel} %."
-        if action in ("couper", "remettre"):
-            for v in vols:
-                v.SetMute(1 if action == "couper" else 0, None)
-            return f"{appli} est coupé." if action == "couper" else f"Le son de {appli} est remis."
-        if action in ("monter", "baisser"):
-            pas = float(valeur) if valeur else 25
-            cible = actuel + pas if action == "monter" else actuel - pas
-        else:
-            cible = float(valeur if valeur is not None else actuel)
-        cible = max(0, min(100, cible))
+    sessions = []
+    for s in AudioUtilities.GetAllSessions():
+        if s.Process is None:
+            continue
+        nom = s.Process.name().lower().removesuffix(".exe")
+        if any(m and m in nom for m in morceaux):
+            sessions.append(s)
+    if not sessions:
+        return ""
+    vols = [s.SimpleAudioVolume for s in sessions]
+    actuel = round(max(v.GetMasterVolume() for v in vols) * 100)
+    if action == "niveau":
+        return f"{appli} est à {actuel} %."
+    if action in ("couper", "remettre"):
         for v in vols:
-            v.SetMute(0, None)
-            v.SetMasterVolume(cible / 100, None)
-        return f"{appli} à {round(cible)} %."
-    finally:
-        comtypes.CoUninitialize()
+            v.SetMute(1 if action == "couper" else 0, None)
+        return f"{appli} est coupé." if action == "couper" else f"Le son de {appli} est remis."
+    if action in ("monter", "baisser"):
+        pas = float(valeur) if valeur else 25
+        cible = actuel + pas if action == "monter" else actuel - pas
+    else:
+        cible = float(valeur if valeur is not None else actuel)
+    cible = max(0, min(100, cible))
+    for v in vols:
+        v.SetMute(0, None)
+        v.SetMasterVolume(cible / 100, None)
+    return f"{appli} à {round(cible)} %."
 
 
 # ── module ───────────────────────────────────────────────────────────────────
