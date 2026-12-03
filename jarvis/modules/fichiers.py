@@ -23,6 +23,14 @@ TYPES = {"pdf": {".pdf"}, "powerpoint": {".pptx", ".ppt", ".odp"}, "diaporama": 
          "photo": {".jpg", ".jpeg", ".png", ".heic", ".webp"}, "image": {".jpg", ".jpeg", ".png", ".heic", ".webp"},
          "video": {".mp4", ".mov", ".mkv", ".avi"}, "musique": {".mp3", ".wav", ".flac", ".m4a"},
          "excel": {".xlsx", ".xls", ".ods", ".csv"}, "tableau": {".xlsx", ".xls", ".ods", ".csv"}}
+# Seuls ces types de fichiers s'ouvrent par la voix (liste blanche) : jamais un programme ni un script (exe, bat, cmd,
+# ps1, vbs, js, msi, lnk, scr…), même si l'utilisateur dit « oui » : un fichier piégé arrivé par mail ou par le web
+# ne doit pas pouvoir être lancé par une phrase.
+EXTENSIONS_OUVRABLES = frozenset({
+    ".pdf", ".doc", ".docx", ".odt", ".rtf", ".txt", ".md", ".ppt", ".pptx", ".odp", ".xls", ".xlsx", ".ods", ".csv",
+    ".jpg", ".jpeg", ".png", ".gif", ".bmp", ".webp", ".heic",
+    ".mp3", ".wav", ".flac", ".m4a", ".ogg", ".aac", ".wma",
+    ".mp4", ".mov", ".mkv", ".avi", ".webm", ".wmv", ".m4v"})
 CONNUS = {"bureau": ["Desktop", "Bureau"], "documents": ["Documents"], "telechargements": ["Downloads"],
           "images": ["Pictures", "Images"], "videos": ["Videos"], "musique": ["Music"]}
 
@@ -104,6 +112,16 @@ def chercher(recherche: str, dossiers: list[Path], profondeur: int = 6, maxi: in
                         pass
     trouves.sort(key=lambda x: (-x[0], -x[1]))
     return [p for _, _, p in trouves[:5]]
+
+
+def refus_ouverture(p: Path) -> str:
+    """Vide si le fichier peut s'ouvrir ; sinon la phrase qui explique le refus (liste blanche d'extensions)."""
+    ext = p.suffix.lower()
+    if ext in EXTENSIONS_OUVRABLES:
+        return ""
+    quoi = f"un fichier « {ext} »" if ext else "ce fichier"
+    return (f"Je n'ouvre pas {p.name} : {quoi} peut lancer un programme. "
+            "Je n'ouvre par la voix que les documents, images, sons et vidéos ; ouvre-le toi-même si tu es sûr de lui.")
 
 
 def lieu(p: Path) -> str:
@@ -195,10 +213,16 @@ def installer(ctx, reg):
         p = res[0]
 
         def ouvrir_le():
+            refus = refus_ouverture(p)
+            if refus:
+                return Resultat(refus, ok=False)
             os.startfile(str(p))
             return Resultat(f"J'ouvre {p.name}.")
         if ouvrir:
             return ouvrir_le()
+        refus = refus_ouverture(p)
+        if refus:                                   # inutile de poser la question : la réponse serait non de toute façon
+            return Resultat(refus, ok=False, pour_ia="Fichiers trouvés : " + " ; ".join(str(x) for x in res))
         autres = f" J'en ai aussi trouvé {len(res) - 1} autre{'s' if len(res) > 2 else ''}." if len(res) > 1 else ""
         return Resultat(f"J'ai trouvé « {p.name} » dans {lieu(p)}.{autres} Je l'ouvre ?", confirmer=ouvrir_le,
                         annuler="D'accord, je ne l'ouvre pas.",
