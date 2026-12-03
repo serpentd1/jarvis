@@ -122,6 +122,9 @@ mod parole {
         fn prechauffer(&self) {
             self.0.prechauffer();
         }
+        fn precharger(&self) {
+            self.0.precharger();
+        }
         fn reconfigurer(&self, params: &ParamsBouche) -> Result<(), String> {
             self.0.reconfigurer(config_parole(params, cle(params)));
             Ok(())

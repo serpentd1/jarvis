@@ -104,14 +104,37 @@ fn main() {
     }
 
     let (tx, rx) = orchestre::canal();
-    let oreilles: Arc<dyn Oreilles> = ouvrir_oreilles(&cfg, None, tx.clone()).unwrap_or_else(|e| {
-        erreur!("Micro ou écoute indisponible : {e}");
-        Arc::new(moteurs::muets::OreillesMuettes)
-    });
-    let bouche: Arc<dyn Bouche> = ouvrir_bouche(&cfg, tx.clone()).unwrap_or_else(|e| {
-        erreur!("Voix indisponible : {e}");
-        Arc::new(moteurs::muets::BoucheMuette)
-    });
+    // L'écoute (mot-clé, VAD, STT) et la voix (TTS) ne dépendent pas l'une de l'autre : elles se chargent en même
+    // temps. L'ordre sûr : ONNX Runtime est initialisé juste avant (ci-dessus), les deux n'arrivent qu'ensuite ;
+    // à l'intérieur de la voix, espeak passe avant le modèle. JARVIS_CHARGEMENT_SEQUENTIEL=1 : l'ancien ordre.
+    let t0 = std::time::Instant::now();
+    let ouvrir_o = || -> Arc<dyn Oreilles> {
+        ouvrir_oreilles(&cfg, None, tx.clone()).unwrap_or_else(|e| {
+            erreur!("Micro ou écoute indisponible : {e}");
+            Arc::new(moteurs::muets::OreillesMuettes)
+        })
+    };
+    let ouvrir_b = || -> Arc<dyn Bouche> {
+        ouvrir_bouche(&cfg, tx.clone()).unwrap_or_else(|e| {
+            erreur!("Voix indisponible : {e}");
+            Arc::new(moteurs::muets::BoucheMuette)
+        })
+    };
+    let (oreilles, bouche) = if std::env::var("JARVIS_CHARGEMENT_SEQUENTIEL").is_ok_and(|v| v == "1") {
+        (ouvrir_o(), ouvrir_b())
+    } else {
+        std::thread::scope(|s| {
+            let h = s.spawn(ouvrir_b);
+            let o = ouvrir_o();
+            let b = h.join().unwrap_or_else(|_| {
+                erreur!("Voix indisponible : le chargement a planté");
+                Arc::new(moteurs::muets::BoucheMuette) as Arc<dyn Bouche>
+            });
+            (o, b)
+        })
+    };
+    bouche.precharger(); // le modèle de voix local se charge pendant que le reste démarre
+    info!("Écoute et voix prêtes en {} ms", t0.elapsed().as_millis());
 
     // le registre d'outils Rust (jarvis-registre) et le Python de secours pour ce qui n'est pas encore porte
     let jeton = jeton_interne();

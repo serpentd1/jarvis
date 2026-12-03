@@ -52,3 +52,7 @@ codegen-units = 1
 strip = true
 # unwind : un outil Rust qui panique ne doit pas tuer la voix (le registre attrape la panique)
 panic = "unwind"
+
+[[example]]
+name = "demarrage"
+required-features = ["reels"]

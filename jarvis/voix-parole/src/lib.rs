@@ -182,6 +182,46 @@ impl Moteurs {
         }
     }
 
+    /// Charge (sans rien dire) ce que la voix choisie utilisera : espeak d'abord (Piper et Kokoro en dépendent),
+    /// puis le modèle. La voix en ligne (Edge) ne se charge pas : rien à lire sur le disque.
+    fn charger_voix(&mut self, cfg: &ConfigParole, v: &VoixResolue) -> Result<(), String> {
+        match v.moteur.as_str() {
+            "piper" => {
+                self.assurer_espeak(cfg)?;
+                self.assurer_piper(cfg, v)
+            }
+            "kokoro" => {
+                self.assurer_espeak(cfg)?;
+                self.assurer_kokoro(cfg)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    fn assurer_piper(&mut self, cfg: &ConfigParole, v: &VoixResolue) -> Result<(), String> {
+        let besoin = v.voix.clone();
+        if self.piper.as_ref().map(|(n, _)| *n != besoin).unwrap_or(true) {
+            self.piper = None;
+            let chemin = cfg.dossier_modeles.join("piper").join(format!("{besoin}.onnx"));
+            if !chemin.is_file() {
+                return Err(format!("modele Piper introuvable : {}", chemin.display()));
+            }
+            let p = garde_panique(|| piper::Piper::charger(&chemin))?;
+            self.piper = Some((besoin, p));
+            log::debug!("piper charge");
+        }
+        Ok(())
+    }
+
+    fn assurer_kokoro(&mut self, cfg: &ConfigParole) -> Result<(), String> {
+        if self.kokoro.is_none() {
+            let d = cfg.dossier_modeles.join("kokoro");
+            self.kokoro = Some(garde_panique(|| kokoro::Kokoro::charger(&d))?);
+            log::debug!("kokoro charge");
+        }
+        Ok(())
+    }
+
     /// Synthese complete locale (Piper), PCM mono + frequence.
     fn piper(&mut self, cfg: &ConfigParole, v: &VoixResolue, texte: &str) -> Result<(Vec<f32>, u32), String> {
         self.assurer_espeak(cfg)?;
@@ -647,6 +687,32 @@ impl Parole {
                 }
             });
         }
+    }
+
+    /// Charge la voix locale choisie (Piper / Kokoro + espeak) dès maintenant, en arrière-plan, au lieu d'attendre la
+    /// première phrase. Une erreur remonte par un événement `Erreur`. Sans effet pour la voix en ligne.
+    pub fn precharger(&self) -> Option<JoinHandle<()>> {
+        let i = self.inner.clone();
+        let cfg = i.cfg.lock().unwrap().clone();
+        let voix = resoudre(&cfg);
+        if voix.moteur == "edge" {
+            return None;
+        }
+        let nom = format!("{} ({})", voix.voix, voix.moteur);
+        let rappel_i = i.clone();
+        std::thread::Builder::new().name("parole-precharge".into()).spawn(move || {
+            let t = Instant::now();
+            let r = i.moteurs.lock().map_err(|_| "verrou des moteurs empoisonne".to_string()).and_then(|mut m| {
+                let r = m.charger_voix(&cfg, &voix);
+                m.derniere_utilisation = Instant::now();
+                r
+            });
+            match r {
+                Ok(()) => log::info!("voix {nom} chargee en {} ms", t.elapsed().as_millis()),
+                Err(e) => rappel_i.evenement(EvenementParole::Erreur(format!("chargement de la voix {nom} : {e}"))),
+            }
+        })
+        .ok()
     }
 
     /// Anti-echo : recoit le signal reellement envoye aux haut-parleurs, en mono 16 kHz (blocs de ~15 ms).

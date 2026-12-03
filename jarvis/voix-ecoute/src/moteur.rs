@@ -83,7 +83,7 @@ impl Inner {
     }
 
     /// Pre-charge le STT en arriere-plan (des que le mot-cle est entendu).
-    fn precharger(self: &Arc<Self>) {
+    pub fn precharger(self: &Arc<Self>) {
         match self.stt.try_lock() {
             Ok(g) if g.is_some() => {
                 *verrou(&self.dernier) = Instant::now();
@@ -145,6 +145,33 @@ pub fn niveau(b: &[i16]) -> f32 {
     (s / b.len() as f64).sqrt() as f32
 }
 
+/// Chargement séquentiel demandé (diagnostic, retour en arrière) : JARVIS_CHARGEMENT_SEQUENTIEL=1.
+pub fn chargement_sequentiel() -> bool {
+    std::env::var("JARVIS_CHARGEMENT_SEQUENTIEL").is_ok_and(|v| v == "1")
+}
+
+/// Le mot-clé (3 modèles) et le VAD ne dépendent pas l'un de l'autre : chargés en parallèle. Une erreur dans l'un
+/// ou l'autre est renvoyée avec le nom de ce qui a échoué (les deux si les deux échouent).
+fn charger_mot_cle_et_vad(dossier: &std::path::Path) -> Result<(MotCle, Vad), String> {
+    let mot = || MotCle::nouveau(&dossier.join("openwakeword")).map_err(|e| format!("mot-cle : {e}"));
+    let vad = || Vad::nouveau(&dossier.join("vad").join("silero_vad_v6.onnx")).map_err(|e| format!("VAD : {e}"));
+    let (m, v) = if chargement_sequentiel() {
+        (mot(), vad())
+    } else {
+        std::thread::scope(|s| {
+            let h = s.spawn(vad);
+            let m = mot();
+            let v = h.join().unwrap_or_else(|_| Err("VAD : le chargement a plante".into()));
+            (m, v)
+        })
+    };
+    match (m, v) {
+        (Ok(m), Ok(v)) => Ok((m, v)),
+        (Err(a), Err(b)) => Err(format!("{a} ; {b}")),
+        (Err(e), _) | (_, Err(e)) => Err(e),
+    }
+}
+
 pub fn demarrer_fil(i: Arc<Inner>) -> Result<JoinHandle<()>, String> {
     let (pret_tx, pret_rx) = sync_channel::<Result<(), String>>(1);
     let h = std::thread::Builder::new()
@@ -152,8 +179,7 @@ pub fn demarrer_fil(i: Arc<Inner>) -> Result<JoinHandle<()>, String> {
         .spawn(move || {
             // le flux cpal n'est pas `Send` : tout est cree dans ce fil
             let dossier = i.cfg.dossier_modeles.clone();
-            let charge = MotCle::nouveau(&dossier.join("openwakeword"))
-                .and_then(|m| Vad::nouveau(&dossier.join("vad").join("silero_vad_v6.onnx")).map(|v| (m, v)));
+            let charge = charger_mot_cle_et_vad(&dossier);
             let (mot, vad) = match charge {
                 Ok(x) => x,
                 Err(e) => {
@@ -422,3 +448,16 @@ impl Moteur {
 }
 
 pub fn _inutile(_: &MutexGuard<'_, ()>) {}
+
+#[cfg(test)]
+mod tests_chargement {
+    use super::*;
+
+    #[test]
+    fn erreurs_de_chargement_remontent_avec_leur_nom() {
+        let faux = std::env::temp_dir().join("jarvis-modeles-inexistants");
+        let e = charger_mot_cle_et_vad(&faux).err().expect("doit echouer");
+        // les deux sont chargés en parallèle : les deux échecs sont rapportés, chacun nommé
+        assert!(e.contains("mot-cle :") && e.contains("VAD :"), "{e}");
+    }
+}

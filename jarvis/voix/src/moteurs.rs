@@ -78,6 +78,8 @@ pub trait Bouche: Send + Sync {
     fn ding(&self);
     /// Ouvre la connexion de la voix en ligne a l'avance (des le mot-cle) pour gagner du temps.
     fn prechauffer(&self) {}
+    /// Charge la voix locale tout de suite, en arrière-plan (au démarrage), au lieu de la 1re phrase.
+    fn precharger(&self) {}
     fn reconfigurer(&self, params: &ParamsBouche) -> Result<(), String>;
     /// (nom, titre) des voix que le moteur sait dire.
     #[allow(dead_code)]

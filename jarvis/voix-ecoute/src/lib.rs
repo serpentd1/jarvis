@@ -28,7 +28,8 @@ pub struct Ecoute {
 }
 
 impl Ecoute {
-    /// Charge le mot-cle et le VAD, ouvre le micro et lance l'ecoute. Le STT est charge plus tard.
+    /// Charge le mot-cle et le VAD (en parallele), ouvre le micro et lance l'ecoute. Le STT se charge en meme temps,
+    /// en arriere-plan.
     pub fn demarrer(cfg: ConfigEcoute, rappel: impl Fn(EvenementEcoute) + Send + Sync + 'static) -> Result<Ecoute, String> {
         let i = Arc::new(Inner {
             cfg,
@@ -44,6 +45,11 @@ impl Ecoute {
             injection: Mutex::new(VecDeque::new()),
             fils: Mutex::new(Vec::new()),
         });
+        // Le STT se charge en même temps que le mot-clé et le VAD (en arrière-plan : « Hey Jarvis » est prêt dès
+        // que ceux-là le sont ; si le STT échoue, l'erreur remonte par un événement Erreur).
+        if !moteur::chargement_sequentiel() {
+            i.precharger();
+        }
         let fil = moteur::demarrer_fil(i.clone())?;
         Ok(Ecoute { i, fil: Some(fil) })
     }
