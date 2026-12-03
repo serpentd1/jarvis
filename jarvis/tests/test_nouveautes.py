@@ -211,14 +211,16 @@ def test_sac_du_jour():
     assert [d["texte"] for d in devoirs] == ["Lire le chapitre 3"]
 
 
-def test_outil_liste_du_sac():
+def test_outil_liste_du_sac(monkeypatch):
+    from datetime import date
     from modules import givre_infos
+    vrai_jour_vise = givre_infos.jour_vise      # la date du test est figée (sinon « lundi » dépend du jour où on lance)
+    monkeypatch.setattr(givre_infos, "jour_vise", lambda texte, auj=None: vrai_jour_vise(texte, auj or date(2026, 11, 21)))
     reg = registre(givre_infos, etat=ETAT_SAC)
     a = raccourci(reg, "Qu'est-ce que je dois mettre dans mon sac lundi ?")
     assert a == [("liste_du_sac", {"jour": "lundi"})]
     assert raccourci(reg, "mon sac pour demain")[0][1]["jour"] == "demain"
-    from datetime import date
-    assert givre_infos.jour_vise("lundi", date(2026, 11, 21)).isoformat() == "2026-11-23"
+    assert vrai_jour_vise("lundi", date(2026, 11, 21)).isoformat() == "2026-11-23"
     r = reg.outils["liste_du_sac"].fonction(jour="lundi")
     assert r.ok
     assert "EPS" in r.pour_ia and "LATIN" not in r.pour_ia and "MATHS" not in r.pour_ia

@@ -366,7 +366,15 @@ pub fn executer_ps(commande: &str, delai: Duration) -> (Option<i32>, String) {
 // ───────────────────────── petits outils ─────────────────────────
 
 fn journal_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("Jarvis").join("donnees")
+    // En test : jamais le vrai %APPDATA% (sinon les tests écrivent dans ton vrai actions.log).
+    #[cfg(test)]
+    {
+        return std::env::temp_dir().join(format!("jarvis-test-donnees-{}", std::process::id()));
+    }
+    #[cfg(not(test))]
+    {
+        std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("Jarvis").join("donnees")
+    }
 }
 
 pub fn journaliser(action: &str, detail: &str, ok: bool) {
