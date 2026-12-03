@@ -58,6 +58,7 @@ Pour désinstaller : Paramètres Windows → Applications → **Jarvis** → Dé
 - **Antivirus** : les programmes neufs et non signés qui tournent en arrière-plan, écoutent le micro et lancent d'autres programmes ressemblent à des logiciels espions. Certains antivirus (F-Secure, par exemple) peuvent donc bloquer Jarvis par erreur. Si ça arrive, restaure les fichiers depuis la quarantaine et autorise le dossier `%LOCALAPPDATA%\Programs\Jarvis`. Le code est entièrement lisible ici.
 - **Discord** : Jarvis lit les notifications de ton onglet Discord dans Chrome et peut y écrire un message à ta place, toujours après ton « oui ». Il n'utilise ni selfbot ni jeton de compte. Mais **automatiser un compte utilisateur reste contraire aux conditions d'utilisation de Discord**, avec un risque de suspension. À utiliser avec modération, à tes risques.
 - **Vie privée** : la voix, l'IA et la synthèse vocale tournent sur ton PC. Internet sert seulement pour la météo, Pronote, tes mails, et pour télécharger les modèles la première fois.
+- **Compte Google (Agenda, Gmail)** : si tu utilises ta propre appli OAuth (fichier `google.json`), passe-la en **Production** dans la Google Cloud Console : *API et services* → *Écran de consentement OAuth* → **Publier l'application** (puis confirme). En mode « Test », Google révoque le jeton au bout de **7 jours** et Jarvis te dira « Ton compte Google est déconnecté, reconnecte-le dans les Paramètres ». Dans ce cas, reconnecte le compte dans Paramètres › Comptes.
 
 ## Pour les développeurs
 

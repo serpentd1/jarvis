@@ -73,6 +73,26 @@ pub fn http_err(e: ureq::Error) -> String {
     }
 }
 
+/// Ce que Jarvis dit (et affiche) quand Google refuse le jeton : expiré (7 jours en mode « Test »), révoqué, mot de passe changé…
+pub const GOOGLE_DECONNECTE: &str = "Ton compte Google est déconnecté, reconnecte-le dans les Paramètres.";
+
+/// Une erreur d'une requête Google : si c'est le jeton qui est refusé (invalid_grant, 401), le message clair ;
+/// sinon l'erreur telle quelle. Jamais de réponse brute de Google devant l'utilisateur dans le premier cas.
+pub fn google_err(e: String) -> String {
+    let b = e.to_lowercase();
+    if b.contains("invalid_grant") || b.contains("invalid_token") || b.contains("erreur 401") || b.contains("unauthenticated") {
+        sys::log(&format!("Google : jeton refusé ({})", e.chars().take(120).collect::<String>()));
+        GOOGLE_DECONNECTE.to_string()
+    } else {
+        e
+    }
+}
+
+/// `get_json` pour une adresse Google : jeton refusé = message clair.
+fn get_json_g(ag: &ureq::Agent, url: &str, tok: &str) -> Result<Value, String> {
+    get_json(ag, url, tok).map_err(google_err)
+}
+
 pub fn post_form(ag: &ureq::Agent, url: &str, f: &[(&str, &str)]) -> Result<Value, String> {
     ag.post(url).send_form(f).map_err(http_err)?.into_json().map_err(|e| e.to_string())
 }
@@ -329,8 +349,9 @@ fn g_token(ag: &ureq::Agent, c: &GClient, a: &mut Acct) -> Result<String, String
         ag,
         "https://oauth2.googleapis.com/token",
         &[("client_id", &c.id), ("client_secret", &c.secret), ("refresh_token", &a.refresh), ("grant_type", "refresh_token")],
-    )?;
-    a.access = v["access_token"].as_str().ok_or("jeton Google refusé")?.into();
+    )
+    .map_err(google_err)?;
+    a.access = v["access_token"].as_str().ok_or(GOOGLE_DECONNECTE)?.into();
     a.expires = now_ts() + v["expires_in"].as_i64().unwrap_or(3000) - 60;
     Ok(a.access.clone())
 }
@@ -360,7 +381,7 @@ fn g_when(v: &Value) -> Option<(NaiveDateTime, bool)> {
 }
 
 fn g_events(ag: &ureq::Agent, tok: &str) -> Result<Vec<Event>, String> {
-    let cals = get_json(ag, "https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader&maxResults=20", tok)?;
+    let cals = get_json_g(ag, "https://www.googleapis.com/calendar/v3/users/me/calendarList?minAccessRole=reader&maxResults=20", tok)?;
     let min = (Utc::now() - Duration::days(40)).to_rfc3339_opts(SecondsFormat::Secs, true);
     let max = (Utc::now() + Duration::days(70)).to_rfc3339_opts(SecondsFormat::Secs, true);
     let mut out = Vec::new();
@@ -376,7 +397,7 @@ fn g_events(ag: &ureq::Agent, tok: &str) -> Result<Vec<Event>, String> {
             enc(&min),
             enc(&max)
         );
-        let Ok(v) = get_json(ag, &url, tok) else { continue };
+        let Ok(v) = get_json_g(ag, &url, tok) else { continue };
         for e in v["items"].as_array().into_iter().flatten() {
             if e["status"] == "cancelled" {
                 continue;
@@ -395,7 +416,7 @@ fn g_events(ag: &ureq::Agent, tok: &str) -> Result<Vec<Event>, String> {
 }
 
 fn gmail(ag: &ureq::Agent, tok: &str, user: usize, cache: &mut HashMap<String, Mail>) -> Result<Vec<Mail>, String> {
-    let v = get_json(
+    let v = get_json_g(
         ag,
         "https://gmail.googleapis.com/gmail/v1/users/me/messages?q=is%3Aunread%20in%3Ainbox%20newer_than%3A14d&maxResults=15",
         tok,
@@ -410,7 +431,7 @@ fn gmail(ag: &ureq::Agent, tok: &str, user: usize, cache: &mut HashMap<String, M
         let url = format!(
             "https://gmail.googleapis.com/gmail/v1/users/me/messages/{id}?format=metadata&metadataHeaders=Subject&metadataHeaders=From&metadataHeaders=To&metadataHeaders=Cc"
         );
-        let Ok(d) = get_json(ag, &url, tok) else { continue };
+        let Ok(d) = get_json_g(ag, &url, tok) else { continue };
         let hdr = |n: &str| {
             d["payload"]["headers"]
                 .as_array()
@@ -524,7 +545,7 @@ pub fn mail_body(ag: &ureq::Agent, vault: &Mutex<Secrets>, ms_client: &str, m: &
             save(&s);
             t
         };
-        let d = get_json(ag, &format!("https://gmail.googleapis.com/gmail/v1/users/me/messages/{}?format=full", m.id), &tok)?;
+        let d = get_json_g(ag, &format!("https://gmail.googleapis.com/gmail/v1/users/me/messages/{}?format=full", m.id), &tok)?;
         match gmail_part(&d["payload"], "text/plain") {
             Some(t) if !t.trim().is_empty() => clean_text(&t),
             _ => gmail_part(&d["payload"], "text/html").map(|h| html_to_text(&h)).unwrap_or_else(|| html_unescape(d["snippet"].as_str().unwrap_or(""))),
@@ -553,6 +574,20 @@ pub fn mail_body(ag: &ureq::Agent, vault: &Mutex<Secrets>, ms_client: &str, m: &
 
 #[cfg(test)]
 mod tests_google {
+    #[test]
+    fn jeton_google_refuse_message_clair() {
+        let brut = "erreur 400 : {
+  \"error\": \"invalid_grant\",
+  \"error_description\": \"Token has been expired or revoked.\"
+}";
+        assert_eq!(super::google_err(brut.into()), super::GOOGLE_DECONNECTE);
+        assert_eq!(super::google_err("erreur 401 : Unauthorized".into()), super::GOOGLE_DECONNECTE);
+        assert!(!super::GOOGLE_DECONNECTE.contains("invalid_grant") && super::GOOGLE_DECONNECTE.contains("Paramètres"));
+        // une autre erreur reste lisible telle quelle
+        assert_eq!(super::google_err("erreur 500 : oups".into()), "erreur 500 : oups");
+        assert_eq!(super::google_err("Connect timeout".into()), "Connect timeout");
+    }
+
     use super::*;
 
     #[test]
@@ -616,7 +651,7 @@ pub fn google_create(
     ag.post("https://www.googleapis.com/calendar/v3/calendars/primary/events")
         .set("Authorization", &format!("Bearer {tok}"))
         .send_json(body)
-        .map_err(http_err)?;
+        .map_err(|e| google_err(http_err(e)))?;
     Ok(())
 }
 
