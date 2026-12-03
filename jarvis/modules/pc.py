@@ -14,6 +14,7 @@ ACTIONS = {
     "redemarrer": "Redémarrer", "eteindre": "Éteindre le PC",
 }
 A_CONFIRMER = {"veille", "corbeille", "redemarrer", "eteindre"}
+DELAI_EXTINCTION = 30      # secondes entre le « oui » et l'extinction : « annule l'extinction » peut l'arrêter
 
 
 def gpu():
@@ -44,9 +45,11 @@ def faire(action: str):
     elif action == "corbeille":
         ctypes.windll.shell32.SHEmptyRecycleBinW(None, None, 0x07)
     elif action == "redemarrer":
-        subprocess.Popen(["shutdown", "/r", "/t", "10"], creationflags=SANS_FENETRE)
+        subprocess.Popen(["shutdown", "/r", "/t", str(DELAI_EXTINCTION)], creationflags=SANS_FENETRE)
     elif action == "eteindre":
-        subprocess.Popen(["shutdown", "/s", "/t", "10"], creationflags=SANS_FENETRE)
+        subprocess.Popen(["shutdown", "/s", "/t", str(DELAI_EXTINCTION)], creationflags=SANS_FENETRE)
+    elif action == "annuler":
+        return subprocess.run(["shutdown", "/a"], creationflags=SANS_FENETRE, capture_output=True).returncode == 0
     else:
         return False
     return True
@@ -90,10 +93,22 @@ def installer(ctx, reg):
             return Resultat("Je ne connais pas cette action.", ok=False) if action not in ACTIONS else \
                 Resultat("Je verrouille." if faire(action) else "Ça n'a pas marché.")
         if action in A_CONFIRMER:
-            return Resultat(f"{ACTIONS[action]} : tu confirmes ?", confirmer=lambda: Resultat(
-                "C'est parti." if faire(action) else "Ça n'a pas marché."), annuler="D'accord, j'annule.")
+            delai = f" dans {DELAI_EXTINCTION} secondes" if action in ("eteindre", "redemarrer") else ""
+            suite = " Dis « annule l'extinction » pour arrêter." if delai else ""
+            return Resultat(f"{ACTIONS[action]}{delai} : tu confirmes ?", confirmer=lambda: Resultat(
+                ("C'est parti." + suite) if faire(action) else "Ça n'a pas marché."), annuler="D'accord, j'annule.")
         return Resultat("C'est fait." if faire(action) else "Ça n'a pas marché.")
 
+    def annuler_extinction():
+        if faire("annuler"):
+            return Resultat("J'annule l'extinction prévue.")
+        return Resultat("Il n'y a aucune extinction en cours.", ok=False)
+
+    reg.outil("annuler_extinction", "Annule l'extinction ou le redémarrage du PC en cours (pendant le délai), "
+              "commande « annule l'extinction ».", {}, [], annuler_extinction)
+    reg.regle(r"^(?:annule|annuler|arrete|stoppe)(?: moi)?(?: l'| le | la )(?:extinction|redemarrage|arret)"
+              r"(?: (?:du|de mon|de ton|de l')? ?(?:pc|ordi|ordinateur))?(?: programmee?)?$",
+              lambda m, t: [("annuler_extinction", {})], priorite=4)
     reg.api("pc", api)
     reg.outil("etat_pc", "Dit comment va le PC : processeur, mémoire, carte graphique.", {}, [], etat_pc)
     reg.outil("action_pc", "Commande du PC : " + ", ".join(f"{k} ({v})" for k, v in ACTIONS.items()) + ".",

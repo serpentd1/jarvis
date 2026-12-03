@@ -168,6 +168,15 @@ impl Module for Pc {
             Resultat::dire(texte + ".")
         });
 
+        // « annule l'extinction » : sans confirmation, pendant le délai de 30 s de la barre
+        let ctx3 = ctx.clone();
+        reg.outil("annuler_extinction", "Annule l'extinction ou le redémarrage du PC en cours (pendant le délai), commande « annule l'extinction ».", vec![], &[], move |_| {
+            match barre::appeler_brut(&ctx3, "annuler_extinction", &json!({})) {
+                Some(r) => Resultat::dire(r["dire"].as_str().unwrap_or("J'annule l'extinction prévue.")),
+                None => Resultat::echec("La barre de Jarvis ne répond pas : je ne peux pas annuler."),
+            }
+        });
+
         let description = format!("Commande du PC : {}.", ACTIONS.iter().map(|(k, v)| format!("{k} ({v})")).collect::<Vec<_>>().join(", "));
         let (ctx2, locales2) = (ctx.clone(), locales.clone());
         reg.outil(

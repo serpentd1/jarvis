@@ -410,7 +410,7 @@ class Cerveau:
 
     def _executer_garde(self, nom: str, args: dict, source: str = "voix"):
         """Outil sensible pendant un tour non fiable : un « oui » à voix haute avant d'agir (l'action exacte est gardée)."""
-        if nom not in securite.OUTILS_SENSIBLES:
+        if nom not in securite.OUTILS_SENSIBLES or securite.est_annulation_extinction(nom, args):
             return self.reg.executer(nom, args)
         if nom in securite.OUTILS_IRREVERSIBLES and source not in securite.SOURCES_INTERACTIVES:
             log.warning("%s refusé (contenu externe, aucune confirmation possible)", nom)

@@ -51,3 +51,9 @@ def est_oui_explicite(n: str) -> bool:
 def id_aleatoire() -> int:
     """Identifiant imprévisible (entre 2^40 et 2^52, sans perte dans le JSON) d'une question de confirmation."""
     return secrets.randbits(52) | (1 << 40)
+
+
+def est_annulation_extinction(nom: str, args: dict | None = None) -> bool:
+    """Annuler une extinction en cours n'est jamais dangereux : ni confirmation, ni refus, même en tour non fiable."""
+    return nom == "annuler_extinction" or (
+        nom in ("alimentation_pc", "action_pc") and str((args or {}).get("action", "")).strip().lower() == "annuler")

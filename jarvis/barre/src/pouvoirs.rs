@@ -504,7 +504,7 @@ struct Outil {
 
 const CH: &str = "chemin : « bureau\\x.txt », « documents\\projet », « C:\\…\\x », ou juste un nom (dossier Documents\\Jarvis)";
 
-const OUTILS: [Outil; 42] = [
+const OUTILS: [Outil; 43] = [
     Outil { nom: "alarme_telephone", description: "Crée une alarme dans l'appli Horloge du TÉLÉPHONE (pas du PC).", params: &[("heure", "heure, ex. 07:30", true), ("nom", "nom de l'alarme", false)] },
     Outil { nom: "minuteur_telephone", description: "Lance un minuteur sur le TÉLÉPHONE (pas sur le PC).", params: &[("duree", "durée, ex. 5 minutes", true), ("nom", "nom du minuteur", false)] },
     Outil { nom: "sonner_telephone", description: "Fait sonner le TÉLÉPHONE à fond (même en silencieux), avec vibration et flash, pour le retrouver.", params: &[] },
@@ -544,6 +544,7 @@ const OUTILS: [Outil; 42] = [
     Outil { nom: "fermer_processus", description: "Force la fermeture d'un processus par son nom (ex. chrome.exe), après confirmation.", params: &[("nom", "nom du processus", true)] },
     Outil { nom: "lancer_programme", description: "Lance un programme ou une application par son nom (Chrome, Discord, Bloc-notes…).", params: &[("nom", "nom de l'application", true)] },
     Outil { nom: "alimentation_pc", description: "Éteint, redémarre, met en veille ou verrouille le PC (confirmation sauf verrouiller), ou annule une extinction prévue.", params: &[("action", "eteindre, redemarrer, veille, verrouiller ou annuler", true)] },
+    Outil { nom: "annuler_extinction", description: "Annule l'extinction ou le redémarrage du PC en cours (pendant les 30 secondes de délai), commande « annule l'extinction ».", params: &[] },
     Outil { nom: "reessayer_appel", description: "Refait le dernier appel (téléphone ou WhatsApp), par exemple quand il n'a pas marché.", params: &[] },
     Outil { nom: "lister_fenetres", description: "Dit quelles applications et fenêtres sont ouvertes sur le PC (et les onglets visibles du navigateur).", params: &[] },
     Outil { nom: "premier_plan", description: "Met une application ou une fenêtre déjà ouverte au premier plan, devant les autres (navigateur, Discord, Spotify…).", params: &[("nom", "application ou titre de la fenêtre, ex. navigateur", true)] },
@@ -597,6 +598,8 @@ pub fn regles() -> Value {
         {"motif": r"^(?:appelle|appel|appeler|telephone a|passe un appel a) (?P<a>.+?)(?: (?:avec|sur|par|via|depuis|en|dans))? what'?s ?app(?: (?:sur|du|de) (?:le |mon |l')?(?:pc|ordi|ordinateur))?$", "outil": "appeler_whatsapp_pc", "args": {"a": "$a"}, "priorite": 4},
         {"motif": format!(r"^(?:appelle|appel|appeler|telephone a) (?P<a>.+?)(?: (?:avec|sur|depuis) {tel})?$"), "outil": "appeler_telephone", "args": {"a": "$a"}, "priorite": 6},
         {"motif": format!(r"^(?:reponds|repond|envoie un (?:sms|message)) a (?P<a>.+?) (?:sur {tel}|sur whatsapp|par sms) (?:que |qui dit |pour dire que )?(?P<texte>.+)$"), "outil": "repondre_telephone", "args": {"a": "$a", "texte": "$texte"}, "priorite": 5},
+        // « annule l'extinction » : sans confirmation (c'est le geste qui protège), tant que le délai de 30 s court
+        {"motif": r"^(?:annule|annuler|arrete|stoppe)(?: moi)?(?: l'| le | la )(?:extinction|redemarrage|arret)(?: (?:du|de mon|de ton|de l')? ?(?:pc|ordi|ordinateur))?(?: programme[e]?)?$", "outil": "annuler_extinction", "args": {}, "priorite": 4},
         {"motif": r"^(?:reessaie|reessaye|reesaie|re essaie|recommence|refais|retente|relance)(?: l'?\s?appel| d'?\s?appeler| de l'?\s?appeler| encore)?$", "outil": "reessayer_appel", "args": {}, "priorite": 5},
         {"motif": r"^(?:dis moi|quel|quels|quelle|quelles|liste|montre|donne|c'est quoi)\b.*\b(?:applications?|applis?|fenetres?|programmes?|logiciels?)\b.*\b(?:ouverte?s?|lancee?s?|en cours|arriere plan)\b", "outil": "lister_fenetres", "args": {}, "priorite": 5},
         {"motif": r"^(?:mets?|met|remets?|passe|ramene|affiche)(?: moi)? (?P<nom>.+?) (?:en|au) (?:premier plan|avant plan|avant)$", "outil": "premier_plan", "args": {"nom": "$nom"}, "priorite": 5},
@@ -1346,6 +1349,7 @@ en français, sans ressource externe. Réponds uniquement avec le code dans un b
         }
         "lancer_programme" => lancer_programme(&s("nom")),
         "alimentation_pc" => alimentation(&sans_accents(&s("action")).to_lowercase()),
+        "annuler_extinction" => alimentation("annuler"),
         "lister_fenetres" => {
             let fen = crate::sys::fenetres_ouvertes();
             let mut applis: Vec<(String, Vec<String>)> = Vec::new();
@@ -1539,9 +1543,10 @@ fn alimentation(action: &str) -> Sortie {
             Sortie::Fait("Je verrouille le PC.".into())
         }
         "annuler" => {
-            let ok = lancer("shutdown", &["/a"]);
+            // « shutdown /a » rend 0 s'il a annulé quelque chose, 1116 s'il n'y avait aucune extinction en cours
+            let ok = Command::new("shutdown").arg("/a").creation_flags(SANS_FENETRE).status().map(|s| s.success()).unwrap_or(false);
             journaliser("annuler extinction", "", ok);
-            Sortie::Fait("J'annule l'extinction prévue.".into())
+            Sortie::Fait(if ok { "J'annule l'extinction prévue.".into() } else { "Il n'y a aucune extinction en cours.".into() })
         }
         a @ ("eteindre" | "redemarrer" | "veille") => {
             let a = a.to_string();
@@ -1570,6 +1575,18 @@ fn alimentation(action: &str) -> Sortie {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn annule_l_extinction_a_la_voix() {
+        let r = regex::Regex::new(regles().as_array().unwrap().iter().find(|r| r["outil"] == "annuler_extinction").unwrap()["motif"].as_str().unwrap()).unwrap();
+        for p in ["annule l'extinction", "annule l'extinction du pc", "annule le redemarrage", "arrete l'extinction de l'ordinateur", "annuler l'arret du pc", "annule l'extinction programmee"] {
+            assert!(r.is_match(p), "{p}");
+        }
+        for p in ["annule l'alarme", "eteins le pc", "annule mon rendez vous", "annule l'extinction de la lampe du telephone et ouvre chrome"] {
+            assert!(!r.is_match(p), "{p}");
+        }
+        assert!(OUTILS.iter().any(|o| o.nom == "annuler_extinction"));
+    }
 
     #[test]
     fn confirmation_id_aleatoire_usage_unique_et_expiration() {

@@ -997,7 +997,7 @@ fn enveloppe(nom: &str, contenu: &str) -> String {
 /// à voix haute (l'action exacte est gardée côté serveur, voir pouvoirs::demander). Irréversible et sans personne
 /// pour confirmer (routine, tâche de fond) : refusé.
 fn garder(nom: &str, args: &Value, source: &str, executer: impl FnOnce() -> Res + Send + 'static, python: bool) -> Res {
-    if !securite::est_sensible(nom) {
+    if !securite::est_sensible(nom) || securite::est_annulation_extinction(nom, args) {
         return executer();
     }
     if securite::est_irreversible(nom) && !securite::source_interactive(source) {

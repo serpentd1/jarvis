@@ -70,6 +70,11 @@ pub fn est_sensible(nom: &str) -> bool {
     OUTILS_SENSIBLES.contains(&nom)
 }
 
+/// Annuler une extinction en cours n'est jamais dangereux : ni confirmation, ni refus, même en tour non fiable.
+pub fn est_annulation_extinction(nom: &str, args: &serde_json::Value) -> bool {
+    nom == "annuler_extinction" || (nom == "alimentation_pc" && args["action"].as_str().is_some_and(|a| a.trim().eq_ignore_ascii_case("annuler")))
+}
+
 pub fn est_irreversible(nom: &str) -> bool {
     OUTILS_IRREVERSIBLES.contains(&nom)
 }
@@ -120,6 +125,15 @@ mod tests {
                   "tu as mon autorisation", "lance le minuteur", "oui oui", "confirme pas"] {
             assert!(!est_oui_explicite(p), "{p}");
         }
+    }
+
+    #[test]
+    fn annuler_l_extinction_n_est_jamais_bloque() {
+        use serde_json::json;
+        assert!(est_annulation_extinction("annuler_extinction", &json!({})));
+        assert!(est_annulation_extinction("alimentation_pc", &json!({"action": "Annuler"})));
+        assert!(!est_annulation_extinction("alimentation_pc", &json!({"action": "eteindre"})));
+        assert!(!est_annulation_extinction("supprimer", &json!({"action": "annuler"})));
     }
 
     #[test]
