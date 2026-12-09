@@ -1,0 +1,260 @@
+//! Conversations et réglages, en JSON dans %APPDATA%\Jarvis\studio\ (les clés sont dans cles.bin, chiffré).
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+pub fn dossier() -> PathBuf {
+    let base = std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let d = base.join("Jarvis").join("studio");
+    let _ = std::fs::create_dir_all(&d);
+    d
+}
+
+pub fn maintenant_ms() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
+}
+
+/// Heure locale « 14:32:05 ».
+pub fn heure() -> String {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        format!("{:02}:{:02}:{:02}", t.wHour, t.wMinute, t.wSecond)
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Message {
+    pub id: u64,
+    /// « user » ou « assistant ».
+    pub role: String,
+    pub contenu: String,
+    pub fournisseur: String,
+    pub modele: String,
+    /// Vrai si la réponse vient d'un serveur local.
+    pub local: bool,
+    /// Heure d envoi « 14:32 ».
+    pub heure: String,
+    /// Texte de réflexion (« 💭 Réflexion »), affiché dans un bloc repliable.
+    pub reflexion: String,
+    pub reflexion_s: u32,
+    /// Réponse qui propose un plan à valider (mode Plan).
+    pub plan: bool,
+    /// Message reçu pendant que l agent travaillait.
+    pub injecte: bool,
+    /// Réponse du répondeur de secours (sans IA).
+    pub secours: bool,
+    pub erreur: bool,
+    /// Recherches web faites pour cette réponse.
+    pub recherches: Vec<String>,
+    /// Sources web (numérotées pour les citations [1] [2]).
+    pub sources: Vec<SourceWeb>,
+    /// Liste d'étapes de l'agent (outil plan_maj).
+    pub plan_liste: Vec<EtapePlan>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[serde(default)]
+pub struct SourceWeb {
+    pub n: usize,
+    pub url: String,
+    pub titre: String,
+    /// La page a vraiment été lue (sinon : simple résultat de recherche).
+    pub lu: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[serde(default)]
+pub struct EtapePlan {
+    pub texte: String,
+    pub fait: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Entree {
+    pub heure: String,
+    pub texte: String,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Conversation {
+    pub id: u64,
+    pub titre: String,
+    pub agent: String,
+    pub messages: Vec<Message>,
+    pub journal: Vec<Entree>,
+}
+
+impl Conversation {
+    pub fn nouvelle() -> Conversation {
+        Conversation { id: maintenant_ms(), titre: "Nouvelle conversation".into(), agent: "jarvis".into(), ..Default::default() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Perso {
+    pub nom: String,
+    pub url: String,
+    pub modele: String,
+}
+
+impl Default for Perso {
+    fn default() -> Self {
+        Perso { nom: "Ma passerelle".into(), url: String::new(), modele: String::new() }
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+#[serde(default)]
+pub struct Reglages {
+    /// « jarvis » (suit le thème de Jarvis en direct) ou « propre » (thème choisi dans Studio).
+    pub theme_mode: String,
+    pub theme_propre: usize,
+    pub decors: bool,
+    /// « chat », « agent » ou « bots ».
+    pub mode_app: String,
+    /// « auto », « bas », « moyen », « haut », « max ».
+    pub reflexion: String,
+    pub rapide: bool,
+    /// « api », « local » ou « auto » (l interrupteur ☁️ / 💻 / ✨).
+    pub provenance: String,
+    pub assistant_fait: bool,
+    /// Dossiers auxquels l agent a droit (bac à sable).
+    pub sandbox: Vec<String>,
+    /// « demander », « modifs », « plan » (« tout » = interrupteur TOUT AUTORISER).
+    pub permission: String,
+    pub prompt_systeme: String,
+    /// « auto » ou l'identifiant d'un fournisseur.
+    pub mode: String,
+    /// Modèle choisi par fournisseur (vide = modèle par défaut).
+    pub modeles: HashMap<String, String>,
+    /// Adresses modifiées par l'utilisateur (Ollama, LM Studio, Bonsai…).
+    pub urls: HashMap<String, String>,
+    pub perso: Perso,
+    pub panneau_droit: bool,
+    pub tout_autoriser: bool,
+    /// Outils « Toujours autoriser » (squelette des autorisations).
+    pub toujours: Vec<String>,
+    pub derniere_conversation: u64,
+    /// Nombre maximal d'étapes (appels d'outils) par tour de l'agent.
+    pub max_etapes: usize,
+}
+
+pub const PROMPT_DEFAUT: &str = "Tu es Jarvis, un assistant personnel intelligent, chaleureux et précis. \
+Tu réponds en français, de façon claire et concise, avec du Markdown simple (gras, listes, blocs de code) quand cela aide. \
+Si tu ne sais pas, dis-le franchement.";
+
+impl Default for Reglages {
+    fn default() -> Self {
+        Reglages {
+            theme_mode: "jarvis".into(),
+            theme_propre: crate::themes::DEFAUT_STUDIO,
+            decors: true,
+            mode_app: "agent".into(),
+            reflexion: "auto".into(),
+            rapide: false,
+            provenance: "auto".into(),
+            assistant_fait: false,
+            sandbox: Vec::new(),
+            permission: "demander".into(),
+            prompt_systeme: PROMPT_DEFAUT.into(),
+            mode: "auto".into(),
+            modeles: HashMap::new(),
+            urls: HashMap::new(),
+            perso: Perso::default(),
+            panneau_droit: true,
+            tout_autoriser: false,
+            toujours: Vec::new(),
+            derniere_conversation: 0,
+            max_etapes: 25,
+        }
+    }
+}
+
+fn lire<T: for<'a> Deserialize<'a>>(nom: &str) -> Option<T> {
+    let t = std::fs::read_to_string(dossier().join(nom)).ok()?;
+    serde_json::from_str(&t).ok()
+}
+
+fn ecrire<T: Serialize>(nom: &str, v: &T) {
+    let Ok(t) = serde_json::to_string_pretty(v) else { return };
+    let chemin = dossier().join(nom);
+    let tmp = dossier().join(format!("{nom}.tmp"));
+    if std::fs::write(&tmp, t).is_ok() {
+        let _ = std::fs::rename(&tmp, &chemin);
+    }
+}
+
+pub fn charger_reglages() -> Reglages {
+    lire("reglages.json").unwrap_or_default()
+}
+
+pub fn enregistrer_reglages(r: &Reglages) {
+    ecrire("reglages.json", r);
+}
+
+pub fn charger_conversations() -> Vec<Conversation> {
+    lire("conversations.json").unwrap_or_default()
+}
+
+pub fn enregistrer_conversations(c: &[Conversation]) {
+    ecrire("conversations.json", &c);
+}
+
+/// JARVIS.md : instructions persistantes, ajoutées au prompt système.
+pub fn lire_instructions() -> String {
+    std::fs::read_to_string(dossier().join("JARVIS.md")).unwrap_or_default()
+}
+
+pub fn ecrire_instructions(t: &str) {
+    let _ = std::fs::write(dossier().join("JARVIS.md"), t);
+}
+
+/// (année, mois, jour, jour de la semaine 0 = dimanche, heure, minute) en heure locale.
+pub fn date_locale() -> (u16, u16, u16, u16, u16, u16) {
+    use windows_sys::Win32::System::SystemInformation::GetLocalTime;
+    unsafe {
+        let mut t = std::mem::zeroed();
+        GetLocalTime(&mut t);
+        (t.wYear, t.wMonth, t.wDay, t.wDayOfWeek, t.wHour, t.wMinute)
+    }
+}
+
+pub fn jour_texte() -> String {
+    let (a, m, j, ..) = date_locale();
+    format!("{a:04}-{m:02}-{j:02}")
+}
+
+/// Une ligne de consommation (estimée : 1 token ≈ 4 caractères).
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default)]
+pub struct Usage {
+    pub jour: String,
+    pub fournisseur: String,
+    pub tokens_in: u64,
+    pub tokens_out: u64,
+}
+
+pub fn charger_usage() -> Vec<Usage> {
+    lire("usage.json").unwrap_or_default()
+}
+
+pub fn enregistrer_usage(u: &[Usage]) {
+    ecrire("usage.json", &u);
+}
+
+pub fn charger_json<T: for<'a> Deserialize<'a>>(nom: &str) -> Option<T> {
+    lire(nom)
+}
+
+pub fn enregistrer_json<T: Serialize>(nom: &str, v: &T) {
+    ecrire(nom, v);
+}

@@ -1,0 +1,2125 @@
+//! La fenêtre principale : 3 colonnes (conversations / chat / contexte), logique d'envoi, de file d'attente et de réception.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke};
+
+use crate::activite::{Emetteur, EvenementActivite, Ligne, Statut};
+use crate::agents;
+use crate::automatisations::{self, Automatisation};
+use crate::autorisations::{self, Demande, Gestion, ModePermission};
+use crate::cles::Coffre;
+use crate::fournisseurs::{self, Fournisseur};
+use crate::markdown;
+use crate::outils::{ConfigOutils, Registre};
+use crate::pont_jarvis::Pont;
+use crate::reflexion::{self, Niveau as Reflexion};
+use crate::reglages_pages::{self, EtatReglages};
+use crate::routeur::{self, Evt, Travail};
+use crate::stockage::{self, Conversation, Entree, Message, Reglages, Usage};
+use crate::theme_jarvis::Suivi;
+use crate::themes::{self, Theme};
+
+#[derive(PartialEq, Clone, Copy)]
+pub enum Vue {
+    Chat,
+    Reglages,
+}
+
+pub struct Generation {
+    pub conv: u64,
+    pub msg: u64,
+    pub stop: Arc<AtomicBool>,
+    pub debut: Instant,
+    pub chars_entree: usize,
+}
+
+#[derive(Clone)]
+pub enum TestEtat {
+    EnCours,
+    Ok(String),
+    Ko(String),
+}
+
+pub type Tests = Arc<Mutex<HashMap<String, TestEtat>>>;
+pub type Modeles = Arc<Mutex<HashMap<String, Vec<String>>>>;
+
+/// Les commandes « / » de la zone de saisie.
+pub const COMMANDES: [(&str, &str); 8] = [
+    ("/aide", "Liste des commandes"),
+    ("/clear", "Vider la conversation"),
+    ("/compact", "Résumer l'ancien historique"),
+    ("/model", "Choisir le fournisseur et le modèle"),
+    ("/reflexion", "Niveau de réflexion : auto, bas, moyen, haut, max"),
+    ("/mode", "Mode : chat, agent ou bots"),
+    ("/plan", "Passer en mode Plan (lecture seule)"),
+    ("/bots", "Ouvrir la galerie de bots"),
+];
+
+/// Ce qu'un clic dans le fil demande à l'application (traité après l'affichage).
+enum Action {
+    Suggestion(String),
+    Copier(String),
+    Reessayer(usize),
+    /// (id du message, texte) : texte vide = annuler l'édition.
+    Modifier(u64, String),
+    DebutEdition(u64, String),
+    ValiderPlan,
+    ModifierPlan,
+}
+
+pub struct App {
+    pub reglages: Reglages,
+    pub coffre: Coffre,
+    pub convs: Vec<Conversation>,
+    pub actuelle: u64,
+    pub vue: Vue,
+    pub saisie: String,
+    pub tx: Sender<Evt>,
+    rx: Receiver<Evt>,
+    pub generation: Option<Generation>,
+    pub autor: Gestion,
+    pub pont: Pont,
+    pub theme: Theme,
+    suivi: Suivi,
+    dernier_controle_theme: Instant,
+    dwm_essais: u8,
+    dwm_indice: usize,
+    pub modeles: Modeles,
+    pub tests: Tests,
+    pub saisie_cle: HashMap<String, String>,
+    renommage: Option<(u64, String)>,
+    anim: HashMap<u64, Instant>,
+    pub confirmer_libre: bool,
+    pub tests_auto_faits: bool,
+    sale: bool,
+    dernier_enregistrement: Instant,
+    dernier_id: u64,
+    focus_saisie: bool,
+    // file d'attente (écrire pendant que Jarvis travaille)
+    pub file_attente: Vec<String>,
+    boite: Arc<Mutex<VecDeque<String>>>,
+    envoi_apres_stop: Option<String>,
+    edition: Option<(u64, String)>,
+    reflexion_ouverte: HashMap<u64, bool>,
+    pub activite: Vec<Ligne>,
+    onglet_droit: u8,
+    pub autos: Vec<Automatisation>,
+    auto_en_cours: Option<(u64, u64, u64, Instant)>, // (auto, conv, msg, début)
+    derniere_verif_auto: Instant,
+    premier_passage_auto: bool,
+    notifs: Vec<(String, Instant)>,
+    pub usage: Vec<Usage>,
+    pub etat_reglages: EtatReglages,
+    pub assistant_etape: u8,
+    pub compactage: bool,
+}
+
+impl App {
+    pub fn new(ctx: &egui::Context) -> App {
+        let mut reglages = stockage::charger_reglages();
+        let mut convs = stockage::charger_conversations();
+        if convs.is_empty() {
+            convs.push(Conversation::nouvelle());
+        }
+        let actuelle = if convs.iter().any(|c| c.id == reglages.derniere_conversation) { reglages.derniere_conversation } else { convs[0].id };
+        let mut suivi = Suivi::default();
+        suivi.verifier();
+        let indice = if reglages.theme_mode == "jarvis" { suivi.indice() } else { reglages.theme_propre };
+        let theme = Theme::depuis(indice);
+        theme.appliquer(ctx);
+        let (tx, rx) = channel();
+        let c2 = ctx.clone();
+        let pont = Pont::demarrer(move || c2.request_repaint());
+        let mut autor = Gestion { tout_autoriser: reglages.tout_autoriser, ..Default::default() };
+        autor.toujours = reglages.toujours.iter().cloned().collect();
+        autor.base = Some(ModePermission::depuis(&reglages.permission));
+        if reglages.mode_app == "bots" {
+            reglages.mode_app = "agent".into(); // on ne démarre pas sur la galerie
+        }
+        App {
+            reglages,
+            coffre: Coffre::charger(),
+            convs,
+            actuelle,
+            vue: Vue::Chat,
+            saisie: String::new(),
+            tx,
+            rx,
+            generation: None,
+            autor,
+            pont,
+            theme,
+            suivi,
+            dernier_controle_theme: Instant::now(),
+            dwm_essais: 0,
+            dwm_indice: usize::MAX,
+            modeles: Default::default(),
+            tests: Default::default(),
+            saisie_cle: HashMap::new(),
+            renommage: None,
+            anim: HashMap::new(),
+            confirmer_libre: false,
+            tests_auto_faits: false,
+            sale: false,
+            dernier_enregistrement: Instant::now(),
+            dernier_id: 0,
+            focus_saisie: true,
+            file_attente: Vec::new(),
+            boite: Default::default(),
+            envoi_apres_stop: None,
+            edition: None,
+            reflexion_ouverte: HashMap::new(),
+            activite: Vec::new(),
+            onglet_droit: 0,
+            autos: automatisations::charger(),
+            auto_en_cours: None,
+            derniere_verif_auto: Instant::now() - Duration::from_secs(60),
+            premier_passage_auto: true,
+            notifs: Vec::new(),
+            usage: stockage::charger_usage(),
+            etat_reglages: EtatReglages::default(),
+            assistant_etape: 0,
+            compactage: false,
+        }
+    }
+
+    /// `--demo-activite` : exécute VRAIMENT une recherche web et la lecture d'une page par les outils (sans IA) pour vérifier l'affichage
+    /// (onglet Activité, bloc de recherche, sources). Le texte de la réponse est un texte de démonstration.
+    pub fn demo_activite(&mut self, ctx: &egui::Context) {
+        self.reglages.assistant_fait = true;
+        self.onglet_droit = 1;
+        let (id_u, id_a) = (self.id_unique(), self.id_unique());
+        let conv_id = self.actuelle;
+        let heure = stockage::heure()[..5].to_string();
+        if let Some(i) = self.index_conv(conv_id) {
+            let c = &mut self.convs[i];
+            c.messages.clear();
+            c.messages.push(Message { id: id_u, role: "user".into(), contenu: "Cherche sur le web la dernière version stable de Rust et donne la source".into(), heure: heure.clone(), ..Default::default() });
+            c.messages.push(Message {
+                id: id_a,
+                role: "assistant".into(),
+                contenu: "(Démonstration sans IA : les outils ci-dessous ont vraiment tourné.) La dernière version stable de Rust est indiquée dans les notes de version officielles [2].".into(),
+                heure,
+                fournisseur: "Démo".into(),
+                modele: "sans IA".into(),
+                local: true,
+                ..Default::default()
+            });
+        }
+        let em = Emetteur::new(self.tx.clone(), ctx.clone(), conv_id, id_a);
+        let cfg = ConfigOutils::construire(&self.reglages, &self.coffre, ModePermission::Demander, em, Arc::new(AtomicBool::new(false)));
+        let reg = Registre::standard(&self.pont, cfg);
+        std::thread::spawn(move || {
+            let lance = |nom: &str, args: serde_json::Value| {
+                if let Some(o) = reg.trouver(nom) {
+                    let _ = o.executer(&args);
+                }
+            };
+            lance("plan_maj", serde_json::json!({"etapes": [{"texte": "Chercher la dernière version de Rust", "fait": true}, {"texte": "Lire les notes de version officielles", "fait": true}, {"texte": "Rédiger la réponse avec la source", "fait": false}]}));
+            lance("web_recherche", serde_json::json!({"requete": "dernière version stable de Rust"}));
+            lance("web_lire", serde_json::json!({"url": "https://doc.rust-lang.org/stable/releases.html"}));
+            lance("jarvis_etat", serde_json::json!({}));
+        });
+    }
+
+    // ------------------------------------------------------------ outils internes
+
+    fn id_unique(&mut self) -> u64 {
+        let mut id = stockage::maintenant_ms();
+        if id <= self.dernier_id {
+            id = self.dernier_id + 1;
+        }
+        self.dernier_id = id;
+        id
+    }
+
+    pub fn fournisseurs(&self) -> Vec<Box<dyn Fournisseur>> {
+        fournisseurs::construire(&self.reglages, &self.coffre)
+    }
+
+    pub fn sauver_reglages(&mut self) {
+        self.reglages.tout_autoriser = self.autor.tout_autoriser;
+        self.reglages.toujours = self.autor.toujours.iter().cloned().collect();
+        self.reglages.derniere_conversation = self.actuelle;
+        if let Some(m) = self.autor.base {
+            self.reglages.permission = m.id().to_string();
+        }
+        stockage::enregistrer_reglages(&self.reglages);
+    }
+
+    pub fn sauver_conversations(&mut self) {
+        stockage::enregistrer_conversations(&self.convs);
+        self.sale = false;
+        self.dernier_enregistrement = Instant::now();
+    }
+
+    pub fn sauver_autos(&self) {
+        automatisations::enregistrer(&self.autos);
+    }
+
+    pub fn index_conv(&self, id: u64) -> Option<usize> {
+        self.convs.iter().position(|c| c.id == id)
+    }
+
+    pub fn notifier(&mut self, t: impl Into<String>) {
+        self.notifs.push((t.into(), Instant::now()));
+    }
+
+    pub fn nouvelle_conversation(&mut self) {
+        if let Some(c) = self.convs.iter().find(|c| c.messages.is_empty()) {
+            self.actuelle = c.id;
+        } else {
+            let mut c = Conversation::nouvelle();
+            c.id = self.id_unique();
+            self.actuelle = c.id;
+            self.convs.insert(0, c);
+        }
+        self.vue = Vue::Chat;
+        self.focus_saisie = true;
+        self.sauver_conversations();
+    }
+
+    pub fn supprimer_conversation(&mut self, id: u64) {
+        if self.generation.as_ref().is_some_and(|g| g.conv == id) {
+            self.arreter();
+        }
+        self.convs.retain(|c| c.id != id);
+        if self.convs.is_empty() {
+            self.convs.push(Conversation::nouvelle());
+        }
+        if self.actuelle == id {
+            self.actuelle = self.convs[0].id;
+        }
+        self.sauver_conversations();
+    }
+
+    pub fn arreter(&mut self) {
+        if let Some(g) = &self.generation {
+            g.stop.store(true, Ordering::Relaxed);
+        }
+        self.autor.tout_refuser();
+    }
+
+    pub fn lancer_modeles(&self, ctx: &egui::Context, id: &str) {
+        let Some(f) = self.fournisseurs().into_iter().find(|f| f.id() == id) else { return };
+        let (cache, ctx, id) = (self.modeles.clone(), ctx.clone(), id.to_string());
+        std::thread::spawn(move || {
+            if let Ok(m) = f.modeles() {
+                if let Ok(mut c) = cache.lock() {
+                    c.insert(id, m);
+                }
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    pub fn lancer_test(&self, ctx: &egui::Context, id: &str) {
+        let Some(f) = self.fournisseurs().into_iter().find(|f| f.id() == id) else { return };
+        let (tests, cache, ctx, id) = (self.tests.clone(), self.modeles.clone(), ctx.clone(), id.to_string());
+        if let Ok(mut t) = tests.lock() {
+            t.insert(id.clone(), TestEtat::EnCours);
+        }
+        std::thread::spawn(move || {
+            let r = if !f.configure() {
+                TestEtat::Ko(if f.local() { "adresse manquante".into() } else { "pas de clé".into() })
+            } else if f.local() && !f.joignable() {
+                TestEtat::Ko("le serveur ne répond pas (est-il lancé ?)".into())
+            } else {
+                match f.modeles() {
+                    Ok(m) => {
+                        let n = m.len();
+                        if let Ok(mut c) = cache.lock() {
+                            c.insert(id.clone(), m);
+                        }
+                        TestEtat::Ok(format!("OK, {n} modèle(s) disponibles"))
+                    }
+                    Err(e) => TestEtat::Ko(e),
+                }
+            };
+            if let Ok(mut t) = tests.lock() {
+                t.insert(id, r);
+            }
+            ctx.request_repaint();
+        });
+    }
+
+    fn journal(&mut self, conv: u64, texte: String) {
+        if let Some(i) = self.index_conv(conv) {
+            let j = &mut self.convs[i].journal;
+            j.push(Entree { heure: stockage::heure(), texte });
+            if j.len() > 300 {
+                j.drain(..50);
+            }
+        }
+    }
+
+    fn reflexion_choisie(&self) -> Reflexion {
+        Reflexion::depuis(&self.reglages.reflexion)
+    }
+
+    /// Le prompt système, JARVIS.md et la consigne de l'agent, assemblés.
+    fn prompt_complet(&self, agent: &str) -> String {
+        prompt_complet(&self.reglages, agent)
+    }
+}
+
+/// Le prompt système (réglages + JARVIS.md + consigne de l'agent) : utilisé aussi par le mode test sans interface.
+pub fn prompt_complet(reglages: &Reglages, agent: &str) -> String {
+    {
+        let mut s = reglages.prompt_systeme.clone();
+        let md = stockage::lire_instructions();
+        if !md.trim().is_empty() {
+            s.push_str("\n\n# Instructions persistantes (JARVIS.md)\n");
+            s.push_str(md.trim());
+        }
+        let consigne = agents::par_id(agent).consigne;
+        if !consigne.is_empty() {
+            s.push_str("\n\n");
+            s.push_str(consigne);
+        }
+        s
+    }
+}
+
+impl App {
+    /// (tokens utilisés, fenêtre de contexte).
+    pub fn jauge(&self) -> (u32, u32) {
+        let Some(i) = self.index_conv(self.actuelle) else { return (0, 8192) };
+        let c = &self.convs[i];
+        let chars: usize = c.messages.iter().map(|m| m.contenu.chars().count()).sum::<usize>() + self.reglages.prompt_systeme.chars().count();
+        let (modele, local) = c
+            .messages
+            .iter()
+            .rev()
+            .find(|m| !m.modele.is_empty() && !m.secours)
+            .map(|m| (m.modele.clone(), m.local))
+            .unwrap_or_else(|| (String::new(), self.reglages.provenance == "local"));
+        ((chars / 4) as u32, fournisseurs::fenetre_contexte(&modele, local))
+    }
+
+    // ------------------------------------------------------------ envoi et réception
+
+    /// Envoie la saisie (ou la met en file d'attente si Jarvis travaille).
+    fn envoyer_saisie(&mut self, ctx: &egui::Context) {
+        let texte = self.saisie.trim().to_string();
+        if texte.is_empty() {
+            return;
+        }
+        self.saisie.clear();
+        if texte.starts_with('/') && self.commande(ctx, &texte) {
+            return;
+        }
+        if self.generation.is_some() {
+            self.file_attente.push(texte.clone());
+            if self.reglages.mode_app == "agent" {
+                if let Ok(mut b) = self.boite.lock() {
+                    b.push_back(texte);
+                }
+            }
+            return;
+        }
+        self.demarrer(ctx, Some(texte), None);
+    }
+
+    /// Interrompre et envoyer : arrête la génération (garde ce qui est écrit) puis envoie le nouveau message.
+    fn interrompre_et_envoyer(&mut self, ctx: &egui::Context) {
+        let texte = self.saisie.trim().to_string();
+        if texte.is_empty() {
+            self.arreter();
+            return;
+        }
+        self.saisie.clear();
+        if self.generation.is_none() {
+            self.demarrer(ctx, Some(texte), None);
+        } else {
+            self.envoi_apres_stop = Some(texte);
+            self.arreter();
+        }
+    }
+
+    /// Lance une réponse. `texte` : nouveau message de l'utilisateur (None = on régénère à partir de l'historique).
+    /// `auto` : (modèle, mode, réflexion) imposés par une automatisation.
+    fn demarrer(&mut self, ctx: &egui::Context, texte: Option<String>, auto: Option<(String, String, Reflexion)>) {
+        let Some(i) = self.index_conv(self.actuelle) else { return };
+        let (id_u, id_a) = (self.id_unique(), self.id_unique());
+        let heure = stockage::heure()[..5].to_string();
+        let conv = &mut self.convs[i];
+        if let Some(t) = texte {
+            if conv.messages.is_empty() || conv.titre == "Nouvelle conversation" {
+                conv.titre = t.lines().next().unwrap_or("").chars().take(40).collect();
+            }
+            conv.messages.push(Message { id: id_u, role: "user".into(), contenu: t, heure: heure.clone(), ..Default::default() });
+            self.anim.insert(id_u, Instant::now());
+        }
+        conv.messages.push(Message { id: id_a, role: "assistant".into(), heure, ..Default::default() });
+        self.anim.insert(id_a, Instant::now());
+        let historique: Vec<(String, String)> = conv
+            .messages
+            .iter()
+            .filter(|m| m.id != id_a && !m.contenu.trim().is_empty() && !m.erreur)
+            .map(|m| (m.role.clone(), m.contenu.clone()))
+            .collect();
+        let chars_entree: usize = historique.iter().map(|m| m.1.chars().count()).sum();
+        let agent = conv.agent.clone();
+        let systeme = self.prompt_complet(&agent);
+        let (mode, mode_app, reflexion) = match auto {
+            Some(a) => a,
+            None => (self.reglages.mode.clone(), self.reglages.mode_app.clone(), self.reflexion_choisie()),
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let conv_id = self.convs[i].id;
+        self.generation = Some(Generation { conv: conv_id, msg: id_a, stop: stop.clone(), debut: Instant::now(), chars_entree });
+        self.sale = true;
+        if let Ok(mut b) = self.boite.lock() {
+            b.clear();
+        }
+        let em = Emetteur::new(self.tx.clone(), ctx.clone(), conv_id, id_a);
+        let cfg = ConfigOutils::construire(&self.reglages, &self.coffre, self.autor.mode(), em.clone(), stop.clone());
+        routeur::lancer(Travail {
+            conv: conv_id,
+            msg: id_a,
+            messages: historique,
+            systeme,
+            mode,
+            mode_app,
+            permission: self.autor.mode(),
+            reflexion,
+            rapide: self.reglages.rapide,
+            provenance: self.reglages.provenance.clone(),
+            boite: self.boite.clone(),
+            compacter: false,
+            fournisseurs: self.fournisseurs(),
+            registre: Registre::standard(&self.pont, cfg),
+            em,
+            max_etapes: self.reglages.max_etapes.clamp(1, 100),
+            refus_auto: false,
+            pont: self.pont.clone(),
+            tx: self.tx.clone(),
+            ctx: ctx.clone(),
+            stop,
+            tampon_resume: Mutex::new(String::new()),
+        });
+        self.sauver_conversations();
+    }
+
+    /// Résume l'ancien historique (commande /compact, ou automatique vers 90 % du contexte).
+    fn compacter(&mut self, ctx: &egui::Context, auto: bool) {
+        if self.generation.is_some() {
+            return;
+        }
+        let Some(i) = self.index_conv(self.actuelle) else { return };
+        let conv_id = self.actuelle;
+        let msgs = &self.convs[i].messages;
+        if msgs.len() <= 5 {
+            self.journal(conv_id, "Compactage : rien à résumer (conversation courte).".into());
+            return;
+        }
+        let ancien = &msgs[..msgs.len() - 4];
+        let mut transcript = String::new();
+        for m in ancien {
+            transcript.push_str(&format!("[{}] {}\n", if m.role == "user" { "Utilisateur" } else { "Assistant" }, m.contenu));
+        }
+        let transcript: String = transcript.chars().take(14_000).collect();
+        let prompt = format!(
+            "Résume fidèlement cette conversation en français, pour pouvoir la continuer : faits, décisions, préférences, tâches en cours. \
+Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
+        );
+        let stop = Arc::new(AtomicBool::new(false));
+        self.journal(conv_id, if auto { "Compactage automatique : le contexte approche 90 %.".into() } else { "Compactage demandé (/compact).".into() });
+        self.compactage = true;
+        self.generation = Some(Generation { conv: conv_id, msg: 0, stop: stop.clone(), debut: Instant::now(), chars_entree: 0 });
+        routeur::lancer(Travail {
+            conv: conv_id,
+            msg: 0,
+            messages: vec![("user".into(), prompt)],
+            systeme: "Tu résumes des conversations de façon fidèle et dense.".into(),
+            mode: self.reglages.mode.clone(),
+            mode_app: "chat".into(),
+            permission: ModePermission::Plan,
+            reflexion: Reflexion::Bas,
+            rapide: true,
+            provenance: self.reglages.provenance.clone(),
+            boite: self.boite.clone(),
+            compacter: true,
+            fournisseurs: self.fournisseurs(),
+            registre: Registre::default(),
+            em: Emetteur::new(self.tx.clone(), ctx.clone(), conv_id, 0),
+            max_etapes: 1,
+            refus_auto: false,
+            pont: self.pont.clone(),
+            tx: self.tx.clone(),
+            ctx: ctx.clone(),
+            stop,
+            tampon_resume: Mutex::new(String::new()),
+        });
+    }
+
+    /// Exécute une commande « / ». Renvoie vrai si c'était une commande connue.
+    fn commande(&mut self, ctx: &egui::Context, texte: &str) -> bool {
+        let mut parts = texte.splitn(2, char::is_whitespace);
+        let cmd = parts.next().unwrap_or("");
+        let arg = parts.next().unwrap_or("").trim().to_string();
+        let conv_id = self.actuelle;
+        match cmd {
+            "/clear" => {
+                if let Some(i) = self.index_conv(conv_id) {
+                    self.convs[i].messages.clear();
+                    self.convs[i].titre = "Nouvelle conversation".into();
+                }
+                self.sauver_conversations();
+            }
+            "/compact" => self.compacter(ctx, false),
+            "/model" => {
+                self.vue = Vue::Reglages;
+                self.etat_reglages.rubrique = reglages_pages::Rubrique::Modeles;
+            }
+            "/reflexion" => {
+                if arg.is_empty() {
+                    self.reglages.reflexion = self.reflexion_choisie().suivant().id().into();
+                } else {
+                    self.reglages.reflexion = Reflexion::depuis(&arg).id().into();
+                }
+                self.sauver_reglages();
+                self.notifier(format!("Réflexion : {}", self.reflexion_choisie().libelle()));
+            }
+            "/mode" => {
+                let m = arg.to_lowercase();
+                if ["chat", "agent", "bots"].contains(&m.as_str()) {
+                    self.reglages.mode_app = m;
+                    self.sauver_reglages();
+                } else {
+                    self.notifier("Usage : /mode chat | agent | bots");
+                }
+            }
+            "/plan" => {
+                self.autor.tout_autoriser = false;
+                self.autor.base = Some(ModePermission::Plan);
+                self.reglages.mode_app = "agent".into();
+                self.sauver_reglages();
+                self.notifier("Mode Plan : lecture seule");
+            }
+            "/bots" => self.reglages.mode_app = "bots".into(),
+            "/aide" => {
+                let aide: String = COMMANDES.iter().map(|(c, d)| format!("- `{c}` : {d}\n")).collect();
+                let id = self.id_unique();
+                if let Some(i) = self.index_conv(conv_id) {
+                    self.convs[i].messages.push(Message {
+                        id,
+                        role: "assistant".into(),
+                        contenu: format!("**Commandes disponibles**\n\n{aide}\nRaccourcis : Entrée = envoyer, Maj+Entrée = nouvelle ligne, Ctrl+Entrée = interrompre et envoyer, Échap = stop, Maj+Tab = changer de mode d'autorisation."),
+                        fournisseur: "Studio".into(),
+                        modele: "commande".into(),
+                        local: true,
+                        secours: true,
+                        heure: stockage::heure()[..5].to_string(),
+                        ..Default::default()
+                    });
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
+    fn traiter_evenements(&mut self, ctx: &egui::Context) {
+        while let Ok(e) = self.rx.try_recv() {
+            match e {
+                Evt::Journal { conv, texte } => self.journal(conv, texte),
+                Evt::Choix { conv, msg, fournisseur, modele, local, secours } => {
+                    if let Some(m) = self.message_mut(conv, msg) {
+                        m.fournisseur = fournisseur;
+                        m.modele = modele;
+                        m.local = local;
+                        m.secours = secours;
+                    }
+                }
+                Evt::Morceau { conv, msg, texte } => {
+                    if let Some(m) = self.message_mut(conv, msg) {
+                        m.contenu.push_str(&texte);
+                    }
+                    self.sale = true;
+                }
+                Evt::Reflexion { conv, msg, texte } => {
+                    if let Some(m) = self.message_mut(conv, msg) {
+                        m.reflexion.push_str(&texte);
+                    }
+                }
+                Evt::ReflexionDuree { conv, msg, secondes } => {
+                    if let Some(m) = self.message_mut(conv, msg) {
+                        m.reflexion_s = secondes;
+                    }
+                }
+                Evt::ActiviteDebut { id, evt } => {
+                    self.activite.push(Ligne { id, heure: stockage::heure(), statut: Statut::EnCours, duree_ms: 0, debut: Instant::now(), evt });
+                    if self.activite.len() > 200 {
+                        self.activite.drain(..50);
+                    }
+                }
+                Evt::ActiviteFin { id, statut, evt, duree_ms } => {
+                    if let Some(l) = self.activite.iter_mut().rev().find(|l| l.id == id) {
+                        l.statut = statut;
+                        l.duree_ms = duree_ms;
+                        if let Some(e) = evt {
+                            l.evt = e;
+                        }
+                    }
+                }
+                Evt::Web { conv, msg, requete, source } => {
+                    if let Some(m) = self.message_mut(conv, msg) {
+                        if let Some(r) = requete {
+                            if !m.recherches.contains(&r) {
+                                m.recherches.push(r);
+                            }
+                        }
+                        if let Some(s) = source {
+                            match m.sources.iter_mut().find(|x| x.url == s.url) {
+                                Some(x) => *x = s,
+                                None => m.sources.push(s),
+                            }
+                        }
+                    }
+                    self.sale = true;
+                }
+                Evt::Plan { conv, msg, etapes } => {
+                    if let Some(m) = self.message_mut(conv, msg) {
+                        m.plan_liste = etapes;
+                    }
+                    self.sale = true;
+                }
+                Evt::Injecte { conv, msg, texte } => {
+                    if let Some(p) = self.file_attente.iter().position(|t| *t == texte) {
+                        self.file_attente.remove(p);
+                    }
+                    let id = self.id_unique();
+                    if let Some(i) = self.index_conv(conv) {
+                        if let Some(pos) = self.convs[i].messages.iter().position(|m| m.id == msg) {
+                            self.convs[i].messages.insert(
+                                pos,
+                                Message { id, role: "user".into(), contenu: texte, injecte: true, heure: stockage::heure()[..5].to_string(), ..Default::default() },
+                            );
+                            self.anim.insert(id, Instant::now());
+                        }
+                    }
+                }
+                Evt::Resume { conv, texte } => {
+                    self.compactage = false;
+                    if let Some(i) = self.index_conv(conv) {
+                        let n = self.convs[i].messages.len();
+                        if n > 4 && !texte.trim().is_empty() {
+                            let garde: Vec<Message> = self.convs[i].messages.split_off(n - 4);
+                            let id = self.id_unique();
+                            self.convs[i].messages = vec![Message {
+                                id,
+                                role: "assistant".into(),
+                                contenu: format!("**Résumé de la conversation précédente**\n\n{}", texte.trim()),
+                                fournisseur: "Compactage".into(),
+                                modele: "résumé".into(),
+                                heure: stockage::heure()[..5].to_string(),
+                                ..Default::default()
+                            }];
+                            self.convs[i].messages.extend(garde);
+                            self.journal(conv, "Compactage terminé : l'ancien historique est résumé.".into());
+                        }
+                    }
+                    self.sauver_conversations();
+                }
+                Evt::Fin { conv, msg, interrompu, plan } => self.fin(ctx, conv, msg, interrompu, plan),
+                Evt::Accord { outil, niveau, detail, reponse } => {
+                    self.autor.soumettre(Demande { outil, niveau, detail, reponse: Some(reponse) });
+                }
+            }
+        }
+    }
+
+    fn fin(&mut self, ctx: &egui::Context, conv: u64, msg: u64, interrompu: bool, plan: bool) {
+        let mut tokens_sortie = 0usize;
+        let mut fournisseur = String::new();
+        let mut secours = false;
+        if let Some(m) = self.message_mut(conv, msg) {
+            if m.contenu.trim().is_empty() {
+                m.contenu = if interrompu { "*(arrêté)*".into() } else { "*(pas de réponse)*".into() };
+            } else if interrompu {
+                m.contenu.push_str("\n\n*(arrêté)*");
+            }
+            m.plan = plan && !interrompu;
+            tokens_sortie = m.contenu.chars().count() / 4;
+            fournisseur = m.fournisseur.clone();
+            secours = m.secours;
+        }
+        let chars_entree = self.generation.as_ref().map(|g| g.chars_entree).unwrap_or(0);
+        let etait_compactage = msg == 0;
+        self.generation = None;
+        self.compactage = false;
+        self.autor.tout_refuser();
+        if let Ok(mut b) = self.boite.lock() {
+            b.clear();
+        }
+        // consommation (estimée)
+        if !fournisseur.is_empty() && !secours && !etait_compactage {
+            let jour = stockage::jour_texte();
+            let (ti, to) = ((chars_entree / 4) as u64, tokens_sortie as u64);
+            if let Some(u) = self.usage.iter_mut().find(|u| u.jour == jour && u.fournisseur == fournisseur) {
+                u.tokens_in += ti;
+                u.tokens_out += to;
+            } else {
+                self.usage.push(Usage { jour, fournisseur, tokens_in: ti, tokens_out: to });
+            }
+            stockage::enregistrer_usage(&self.usage);
+        }
+        // fin d'une automatisation
+        if let Some((aid, aconv, amsg, adebut)) = self.auto_en_cours {
+            if amsg == msg && aconv == conv {
+                let ok = !interrompu && self.convs.iter().find(|c| c.id == conv).and_then(|c| c.messages.iter().find(|m| m.id == msg)).is_some_and(|m| !m.secours && m.contenu.len() > 20);
+                let nom = self.autos.iter().find(|a| a.id == aid).map(|a| a.nom.clone()).unwrap_or_default();
+                if let Some(a) = self.autos.iter_mut().find(|a| a.id == aid) {
+                    a.executions.push(automatisations::Execution {
+                        debut_ms: stockage::maintenant_ms(),
+                        jour: stockage::jour_texte(),
+                        heure: stockage::heure()[..5].to_string(),
+                        duree_s: adebut.elapsed().as_secs() as u32,
+                        ok,
+                        conversation: conv,
+                    });
+                    if a.executions.len() > 50 {
+                        a.executions.remove(0);
+                    }
+                }
+                self.sauver_autos();
+                self.notifier(format!("Automatisation « {nom} » {}", if ok { "terminée" } else { "en échec" }));
+                self.auto_en_cours = None;
+            }
+        }
+        self.sauver_conversations();
+        self.sauver_reglages();
+        self.focus_saisie = true;
+
+        // la suite : message envoyé avec « interrompre », file d'attente, ou compactage automatique
+        if let Some(t) = self.envoi_apres_stop.take() {
+            self.demarrer(ctx, Some(t), None);
+        } else if !self.file_attente.is_empty() && !etait_compactage {
+            let t = self.file_attente.remove(0);
+            self.demarrer(ctx, Some(t), None);
+        } else if !etait_compactage && !interrompu {
+            let (u, f) = self.jauge();
+            if f > 0 && u as f32 / f as f32 >= 0.9 {
+                self.compacter(ctx, true);
+            }
+        }
+    }
+
+    fn message_mut(&mut self, conv: u64, msg: u64) -> Option<&mut Message> {
+        let i = self.index_conv(conv)?;
+        self.convs[i].messages.iter_mut().find(|m| m.id == msg)
+    }
+
+    // ------------------------------------------------------------ automatisations (moteur)
+
+    pub fn lancer_automatisation(&mut self, ctx: &egui::Context, id: u64) {
+        if self.generation.is_some() {
+            self.notifier("Jarvis travaille déjà : réessaie dans un instant.");
+            return;
+        }
+        let Some(a) = self.autos.iter().find(|a| a.id == id).cloned() else { return };
+        // la conversation dédiée « Automatisations »
+        let cid = match self.convs.iter().find(|c| c.titre == "Automatisations") {
+            Some(c) => c.id,
+            None => {
+                let mut c = Conversation::nouvelle();
+                c.id = self.id_unique();
+                c.titre = "Automatisations".into();
+                let id = c.id;
+                self.convs.push(c);
+                id
+            }
+        };
+        let mut consigne = a.consigne.clone();
+        if a.avec_conversations_du_jour {
+            let mut t = String::new();
+            for c in self.convs.iter().filter(|c| c.titre != "Automatisations") {
+                for m in c.messages.iter().filter(|m| !m.contenu.is_empty() && !m.secours) {
+                    t.push_str(&format!("[{}] {}\n", if m.role == "user" { "Moi" } else { "Jarvis" }, m.contenu.chars().take(400).collect::<String>()));
+                }
+            }
+            let t: String = t.chars().rev().take(6000).collect::<Vec<_>>().into_iter().rev().collect();
+            consigne.push_str(&format!("\n\n--- Conversations ---\n{t}"));
+        }
+        let precedente = self.actuelle;
+        self.actuelle = cid;
+        let reflexion = Reflexion::depuis(&a.reflexion);
+        self.journal(cid, format!("Automatisation « {} » lancée ({}).", a.nom, a.frequence.texte()));
+        self.demarrer(ctx, Some(format!("⏱ {} :\n{}", a.nom, consigne)), Some((a.modele.clone(), a.mode.clone(), reflexion)));
+        if let Some(g) = &self.generation {
+            self.auto_en_cours = Some((id, cid, g.msg, Instant::now()));
+        }
+        self.actuelle = precedente;
+        if let Some(x) = self.autos.iter_mut().find(|x| x.id == id) {
+            x.marquer_lancee();
+        }
+        self.sauver_autos();
+    }
+
+    fn moteur_automatisations(&mut self, ctx: &egui::Context) {
+        if self.derniere_verif_auto.elapsed() < Duration::from_secs(30) {
+            return;
+        }
+        self.derniere_verif_auto = Instant::now();
+        let demarrage = self.premier_passage_auto;
+        if self.generation.is_some() {
+            return; // on réessaiera à la prochaine vérification
+        }
+        self.premier_passage_auto = false;
+        if let Some(id) = self.autos.iter().find(|a| a.due(demarrage)).map(|a| a.id) {
+            self.lancer_automatisation(ctx, id);
+        }
+    }
+
+    // ------------------------------------------------------------ thème
+
+    fn suivre_theme(&mut self, ctx: &egui::Context) {
+        if self.dernier_controle_theme.elapsed() < Duration::from_millis(1000) {
+            return;
+        }
+        self.dernier_controle_theme = Instant::now();
+        if self.reglages.theme_mode == "jarvis" {
+            self.suivi.verifier();
+        }
+        let voulu = if self.reglages.theme_mode == "jarvis" { self.suivi.indice() } else { self.reglages.theme_propre };
+        let windows_change = voulu == themes::NEUTRE_AUTO && themes::windows_sombre() != self.theme.sombre;
+        if voulu != self.theme.indice || windows_change {
+            self.theme = Theme::depuis(voulu);
+            self.theme.appliquer(ctx);
+        }
+    }
+
+    /// Applique tout de suite un thème choisi dans la galerie.
+    pub fn appliquer_theme(&mut self, ctx: &egui::Context, indice: usize) {
+        self.theme = Theme::depuis(indice);
+        self.theme.appliquer(ctx);
+    }
+
+    // ------------------------------------------------------------ morceaux d'interface
+
+    fn barre_haut(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let th = self.theme;
+        ui.horizontal(|ui| {
+            ui.add_space(6.0);
+            logo_petit(ui, &th);
+            ui.label(RichText::new("Jarvis Studio").strong().size(18.0));
+            ui.add_space(8.0);
+            let etat = self.pont.etat();
+            let (couleur, texte) = if etat.connecte { (th.succes, "Jarvis connecté") } else { (th.danger, "Jarvis déconnecté") };
+            voyant(ui, couleur);
+            let r = ui.label(RichText::new(texte).color(th.faible).size(13.0));
+            if etat.connecte {
+                r.on_hover_text(format!("État : {}", if etat.etat.is_empty() { "?" } else { &etat.etat }));
+            } else {
+                r.on_hover_text(format!("{} Reconnexion automatique toutes les 5 s.", etat.raison));
+            }
+            if self.autor.tout_autoriser {
+                ui.add_space(6.0);
+                egui::Frame::new().fill(th.libre_fond).corner_radius(th.r(8)).inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
+                    ui.label(RichText::new("MODE LIBRE").color(th.libre_texte).strong());
+                });
+            }
+            // les 3 modes
+            ui.add_space(14.0);
+            let local = self.reglages.provenance == "local";
+            let items = [
+                ("💬 Chat".to_string(), "chat", None),
+                ("🤖 Agent".to_string(), "agent", None),
+                ("🧩 Bots".to_string(), "bots", if local { Some("Disponible avec une clé API".to_string()) } else { None }),
+            ];
+            if let Some(m) = segments(ui, &th, &items, &self.reglages.mode_app) {
+                self.reglages.mode_app = m;
+                self.sauver_reglages();
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(6.0);
+                if ui.selectable_label(self.reglages.panneau_droit, "◧ Contexte").clicked() {
+                    self.reglages.panneau_droit = !self.reglages.panneau_droit;
+                    self.sauver_reglages();
+                }
+                if ui.button("⚙ Réglages").clicked() {
+                    self.vue = Vue::Reglages;
+                }
+                ui.add_space(8.0);
+                self.selecteur_modele(ui, ctx);
+                ui.add_space(8.0);
+                let items = [("✨ Auto".to_string(), "auto", None), ("💻 Local".to_string(), "local", None), ("☁️ API".to_string(), "api", None)];
+                if let Some(p) = segments(ui, &th, &items, &self.reglages.provenance) {
+                    self.reglages.provenance = p;
+                    self.sauver_reglages();
+                }
+            });
+        });
+    }
+
+    /// Le sélecteur « Auto / fournisseur » et le modèle.
+    fn selecteur_modele(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let fs = self.fournisseurs();
+        if self.reglages.mode != "auto" {
+            let id = self.reglages.mode.clone();
+            let defaut = fs.iter().find(|f| f.id() == id).map(|f| f.modele_defaut()).unwrap_or_default();
+            if ui.small_button("↻").on_hover_text("Actualiser la liste des modèles").clicked() {
+                self.lancer_modeles(ctx, &id);
+            }
+            let liste = self.modeles.lock().ok().and_then(|m| m.get(&id).cloned()).unwrap_or_default();
+            let courant = if defaut.is_empty() { "modèle automatique".to_string() } else { defaut.clone() };
+            let mut choisi: Option<String> = None;
+            egui::ComboBox::from_id_salt("combo_modele").selected_text(courant).width(190.0).show_ui(ui, |ui| {
+                if ui.selectable_label(false, "(modèle par défaut)").clicked() {
+                    choisi = Some(String::new());
+                }
+                for m in &liste {
+                    if ui.selectable_label(*m == defaut, m).clicked() {
+                        choisi = Some(m.clone());
+                    }
+                }
+                if liste.is_empty() {
+                    ui.label(RichText::new("Clique sur ↻ pour charger la liste").weak());
+                }
+            });
+            if let Some(m) = choisi {
+                if id == fournisseurs::ID_PERSO {
+                    self.reglages.perso.modele = m;
+                } else {
+                    self.reglages.modeles.insert(id, m);
+                }
+                self.sauver_reglages();
+            }
+        }
+        let texte = if self.reglages.mode == "auto" {
+            "Auto (meilleur disponible)".to_string()
+        } else {
+            fs.iter().find(|f| f.id() == self.reglages.mode).map(|f| f.nom().to_string()).unwrap_or_else(|| self.reglages.mode.clone())
+        };
+        let mut nouveau: Option<String> = None;
+        egui::ComboBox::from_id_salt("combo_fournisseur").selected_text(texte).width(180.0).show_ui(ui, |ui| {
+            if ui.selectable_label(self.reglages.mode == "auto", "Auto (meilleur disponible)").clicked() {
+                nouveau = Some("auto".into());
+            }
+            for f in &fs {
+                let etoile = if f.id() == "nvidia" { "★ " } else { "" };
+                let etat = if f.configure() { "" } else { "  (non configuré)" };
+                if ui.selectable_label(self.reglages.mode == f.id(), format!("{etoile}{}{etat}", f.nom())).clicked() {
+                    nouveau = Some(f.id().to_string());
+                }
+            }
+        });
+        if let Some(n) = nouveau {
+            self.reglages.mode = n.clone();
+            if n != "auto" {
+                self.lancer_modeles(ctx, &n);
+            }
+            self.sauver_reglages();
+        }
+    }
+
+    fn colonne_gauche(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme;
+        ui.add_space(10.0);
+        let r = ui.add_sized(
+            [ui.available_width(), 36.0],
+            egui::Button::new(RichText::new("+  Nouvelle conversation").strong().color(th.texte_sur_accent)).fill(th.accent).corner_radius(th.r(10)),
+        );
+        if r.clicked() {
+            self.nouvelle_conversation();
+        }
+        ui.add_space(10.0);
+        ui.label(RichText::new("CONVERSATIONS").size(11.0).color(th.faible));
+        ui.add_space(2.0);
+        let hauteur = (ui.available_height() - 230.0).max(120.0);
+        egui::ScrollArea::vertical().max_height(hauteur).auto_shrink([false, false]).show(ui, |ui| {
+            let mut ouvrir = None;
+            let mut supprimer = None;
+            let mut renommer = None;
+            let ids: Vec<(u64, String)> = self.convs.iter().map(|c| (c.id, c.titre.clone())).collect();
+            for (id, titre) in ids {
+                if let Some((rid, texte)) = &mut self.renommage {
+                    if *rid == id {
+                        let r = ui.add(egui::TextEdit::singleline(texte).desired_width(ui.available_width()));
+                        r.request_focus();
+                        if r.lost_focus() {
+                            renommer = Some((id, texte.trim().to_string()));
+                        }
+                        continue;
+                    }
+                }
+                let actif = self.actuelle == id;
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
+                let survol = resp.hovered();
+                ligne_nav_fond(ui, &th, rect, actif, survol);
+                let p = ui.painter_at(rect);
+                p.text(
+                    rect.left_center() + egui::vec2(14.0, 0.0),
+                    egui::Align2::LEFT_CENTER,
+                    abreger(&titre, if survol { 20 } else { 27 }),
+                    egui::FontId::proportional(14.0),
+                    if actif { th.texte } else { th.secondaire },
+                );
+                if survol {
+                    let b1 = egui::Rect::from_center_size(rect.right_center() - egui::vec2(36.0, 0.0), egui::vec2(24.0, 24.0));
+                    let b2 = egui::Rect::from_center_size(rect.right_center() - egui::vec2(12.0, 0.0), egui::vec2(24.0, 24.0));
+                    let r1 = ui.interact(b1, ui.id().with(("ren", id)), egui::Sense::click());
+                    let r2 = ui.interact(b2, ui.id().with(("sup", id)), egui::Sense::click());
+                    p.text(b1.center(), egui::Align2::CENTER_CENTER, "✏", egui::FontId::proportional(13.0), if r1.hovered() { th.accent_txt } else { th.faible });
+                    p.text(b2.center(), egui::Align2::CENTER_CENTER, "🗑", egui::FontId::proportional(13.0), if r2.hovered() { th.danger } else { th.faible });
+                    if r1.clicked() {
+                        renommer = Some((id, "\u{0}".into()));
+                    } else if r2.clicked() {
+                        supprimer = Some(id);
+                    } else if resp.clicked() {
+                        ouvrir = Some(id);
+                    }
+                } else if resp.clicked() {
+                    ouvrir = Some(id);
+                }
+                resp.context_menu(|ui| {
+                    if ui.button("✏ Renommer").clicked() {
+                        renommer = Some((id, "\u{0}".into()));
+                        ui.close();
+                    }
+                    if ui.button("🗑 Supprimer").clicked() {
+                        supprimer = Some(id);
+                        ui.close();
+                    }
+                });
+            }
+            if let Some(id) = ouvrir {
+                self.actuelle = id;
+                self.focus_saisie = true;
+                self.sauver_reglages();
+            }
+            if let Some((id, t)) = renommer {
+                if t == "\u{0}" {
+                    let titre = self.convs.iter().find(|c| c.id == id).map(|c| c.titre.clone()).unwrap_or_default();
+                    self.renommage = Some((id, titre));
+                } else {
+                    if !t.is_empty() {
+                        if let Some(c) = self.convs.iter_mut().find(|c| c.id == id) {
+                            c.titre = t;
+                        }
+                        self.sauver_conversations();
+                    }
+                    self.renommage = None;
+                }
+            }
+            if let Some(id) = supprimer {
+                self.supprimer_conversation(id);
+            }
+        });
+        ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+            ui.add_space(8.0);
+            ui.label(RichText::new("D'autres agents arrivent bientôt.").size(11.5).color(th.faible));
+            for a in agents::AGENTS.iter().rev() {
+                let actif = self.convs.iter().find(|c| c.id == self.actuelle).is_some_and(|c| c.agent == a.id);
+                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
+                ligne_nav_fond(ui, &th, rect, actif && a.disponible, resp.hovered() && a.disponible);
+                let p = ui.painter_at(rect);
+                let col = if a.disponible { th.texte } else { th.faible };
+                p.text(rect.left_center() + egui::vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, a.icone, egui::FontId::proportional(14.0), col);
+                p.text(rect.left_center() + egui::vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, a.nom, egui::FontId::proportional(14.0), col);
+                if !a.disponible {
+                    p.text(rect.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, "bientôt", egui::FontId::proportional(11.5), th.faible);
+                }
+                resp.on_hover_text(a.description);
+            }
+            ui.label(RichText::new("AGENTS").size(11.0).color(th.faible));
+            ui.separator();
+        });
+    }
+
+    fn colonne_droite(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme;
+        ui.add_space(10.0);
+        let items = [("Contexte".to_string(), "0", None), ("Activité".to_string(), "1", None)];
+        let courant = self.onglet_droit.to_string();
+        if let Some(c) = segments(ui, &th, &items, &courant) {
+            self.onglet_droit = c.parse().unwrap_or(0);
+        }
+        ui.add_space(8.0);
+        if self.onglet_droit == 1 {
+            ui.label(RichText::new("Activité").strong().size(16.0));
+            ui.add_space(4.0);
+            if self.activite.is_empty() {
+                ui.label(RichText::new("En attente d'activité. Ici apparaissent, en direct, les recherches web, les pages ouvertes, les extraits lus et les outils appelés par l'agent.").color(th.faible).size(13.0));
+            }
+            egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                for l in &self.activite {
+                    ligne_activite(ui, l, &th);
+                    ui.add_space(4.0);
+                }
+            });
+            return;
+        }
+        ui.label(RichText::new("Contexte").strong().size(16.0));
+        ui.add_space(4.0);
+        let Some(i) = self.index_conv(self.actuelle) else { return };
+        let (utilises, fenetre) = self.jauge();
+        let fs = self.fournisseurs();
+        let complet = fs.iter().any(|f| !f.local() && f.a_une_cle()) && self.reglages.provenance != "local";
+        let refl = self.reflexion_choisie().libelle();
+        let jarvis = if self.pont.connecte() { "connecté" } else { "déconnecté" };
+        {
+            let conv = &self.convs[i];
+            let derniere = conv.messages.iter().rev().find(|m| m.role == "assistant" && !m.fournisseur.is_empty());
+            egui::Frame::new().fill(th.carte).stroke(Stroke::new(1.0, th.bordure)).corner_radius(th.r(12)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ligne(ui, "Fournisseur", derniere.map(|m| m.fournisseur.as_str()).unwrap_or("—"), &th);
+                ligne(ui, "Modèle", derniere.map(|m| m.modele.as_str()).unwrap_or("—"), &th);
+                ligne(ui, "Tokens (≈)", &format!("{} / {}", utilises, fenetre), &th);
+                ligne(ui, "Messages", &format!("{}", conv.messages.len()), &th);
+                ligne(ui, "Mode", if complet { "Complet (clé présente)" } else { "Local (contexte court)" }, &th);
+                ligne(ui, "Réflexion", refl, &th);
+                ligne(ui, "Jarvis", jarvis, &th);
+            });
+        }
+        if let Some(p) = self.convs[i].messages.iter().rev().find(|m| m.role == "assistant" && !m.plan_liste.is_empty()).map(|m| m.plan_liste.clone()) {
+            ui.add_space(8.0);
+            egui::Frame::new().fill(th.carte).stroke(Stroke::new(1.0, th.bordure)).corner_radius(th.r(12)).inner_margin(egui::Margin::same(12)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                liste_plan(ui, &p, &th);
+            });
+        }
+        ui.add_space(12.0);
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Journal des décisions").strong());
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui.small_button("Effacer").clicked() {
+                    self.convs[i].journal.clear();
+                }
+            });
+        });
+        let journal = &self.convs[i].journal;
+        egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+            if journal.is_empty() {
+                ui.label(RichText::new("Rien pour l'instant. Ici s'écrit chaque choix du routeur : quel modèle, pourquoi, et les bascules.").color(th.faible).size(12.5));
+            }
+            for e in journal {
+                ui.horizontal_top(|ui| {
+                    ui.label(RichText::new(&e.heure).monospace().size(11.5).color(th.accent_txt));
+                    ui.add(egui::Label::new(RichText::new(&e.texte).size(12.5)).wrap());
+                });
+            }
+        });
+    }
+
+    // ------------------------------------------------------------ zone de saisie
+
+    fn zone_saisie(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let th = self.theme;
+        let travaille = self.generation.is_some();
+        ui.add_space(8.0);
+        let largeur = ui.available_width().min(th.colonne + 40.0);
+        let mut a_envoyer = false;
+        let mut a_interrompre = false;
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(largeur);
+            // puces « En attente : … »
+            let mut annuler: Option<usize> = None;
+            let mut modifier: Option<usize> = None;
+            for (k, t) in self.file_attente.iter().enumerate() {
+                egui::Frame::new().fill(th.carte).stroke(Stroke::new(1.0, th.bordure)).corner_radius(th.r(10)).inner_margin(egui::Margin::symmetric(10, 4)).show(ui, |ui| {
+                    ui.set_width(largeur - 24.0);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("En attente :").color(th.faible).size(12.5));
+                        ui.label(RichText::new(abreger(t, 90)).size(12.5));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if ui.small_button("✕").on_hover_text("Annuler").clicked() {
+                                annuler = Some(k);
+                            }
+                            if ui.small_button("✎").on_hover_text("Modifier").clicked() {
+                                modifier = Some(k);
+                            }
+                        });
+                    });
+                });
+                ui.add_space(3.0);
+            }
+            if let Some(k) = annuler.or(modifier) {
+                let t = self.file_attente.remove(k);
+                if let Ok(mut b) = self.boite.lock() {
+                    if let Some(p) = b.iter().position(|x| *x == t) {
+                        b.remove(p);
+                    }
+                }
+                if modifier.is_some() {
+                    self.saisie = t;
+                    self.focus_saisie = true;
+                }
+            }
+
+            // menu des commandes « / »
+            let candidats: Vec<(&str, &str)> = if self.saisie.starts_with('/') && !self.saisie.contains(char::is_whitespace) {
+                COMMANDES.iter().filter(|(c, _)| c.starts_with(self.saisie.to_lowercase().as_str())).copied().collect()
+            } else {
+                Vec::new()
+            };
+            let id = egui::Id::new("saisie_chat");
+            let a_le_focus = ctx.memory(|m| m.has_focus(id));
+            let mut completer: Option<&str> = None;
+            if !candidats.is_empty() && a_le_focus && ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)) {
+                completer = Some(candidats[0].0);
+            }
+            if !candidats.is_empty() {
+                egui::Frame::new().fill(th.carte).stroke(Stroke::new(1.0, th.bordure)).corner_radius(th.r(12)).shadow(th.ombre_douce(14)).inner_margin(egui::Margin::same(6)).show(ui, |ui| {
+                    ui.set_width(largeur - 24.0);
+                    for (c, d) in &candidats {
+                        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::click());
+                        if resp.hovered() {
+                            ui.painter().rect_filled(rect, th.r(8), th.carte_survol);
+                        }
+                        ui.painter().text(rect.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, *c, egui::FontId::monospace(13.5), th.accent_txt);
+                        ui.painter().text(rect.left_center() + egui::vec2(110.0, 0.0), egui::Align2::LEFT_CENTER, *d, egui::FontId::proportional(13.0), th.faible);
+                        if resp.clicked() {
+                            completer = Some(c);
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            if let Some(c) = completer {
+                self.saisie = format!("{c} ");
+                self.focus_saisie = true;
+            }
+
+            // la carte de saisie flottante
+            egui::Frame::new()
+                .fill(th.carte)
+                .stroke(Stroke::new(1.0, if a_le_focus && th.effets_lumineux { th.accent } else { th.bordure }))
+                .corner_radius(th.r(if th.sans_bulle_ia { 20 } else { 18 }))
+                .shadow(if th.ombres_fortes { th.ombre_douce(24) } else { egui::Shadow { offset: [0, 2], blur: 8, spread: 0, color: th.ombre } })
+                .inner_margin(egui::Margin::symmetric(14, 10))
+                .show(ui, |ui| {
+                    ui.set_width(largeur - 28.0);
+                    // Entrée = envoyer ; Ctrl+Entrée = interrompre et envoyer ; Maj+Entrée = nouvelle ligne
+                    let completion_possible = !candidats.is_empty() && !candidats.iter().any(|(c, _)| *c == self.saisie.trim());
+                    if a_le_focus {
+                        let (entree, maj, ctrl) = ctx.input(|i| (i.key_pressed(egui::Key::Enter), i.modifiers.shift, i.modifiers.command));
+                        if entree && !maj {
+                            ctx.input_mut(|i| i.events.retain(|e| !matches!(e, egui::Event::Key { key: egui::Key::Enter, .. })));
+                            if completion_possible && !ctrl {
+                                self.saisie = format!("{} ", candidats[0].0);
+                            } else if ctrl && travaille {
+                                a_interrompre = true;
+                            } else {
+                                a_envoyer = true;
+                            }
+                        }
+                    }
+                    let r = ui.add(
+                        egui::TextEdit::multiline(&mut self.saisie)
+                            .id(id)
+                            .desired_rows(2)
+                            .desired_width(ui.available_width())
+                            .hint_text(if travaille { "Jarvis travaille… tu peux continuer à écrire, ton message sera mis en file" } else { "Écris à Jarvis…   ( / pour les commandes )" })
+                            .frame(egui::Frame::NONE),
+                    );
+                    if self.focus_saisie {
+                        r.request_focus();
+                        self.focus_saisie = false;
+                    }
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        self.puces_saisie(ui);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let vide = self.saisie.trim().is_empty();
+                            let etiquette = if th.sans_bulle_ia { "↑" } else { "➤" };
+                            if bouton_rond(ui, &th, etiquette, th.accent, th.texte_sur_accent, !vide).on_hover_text(if travaille { "Mettre en file d'attente" } else { "Envoyer (Entrée)" }).clicked() && !vide {
+                                a_envoyer = true;
+                            }
+                            if travaille {
+                                if bouton_rond(ui, &th, "■", th.danger, th.fond, true).on_hover_text("Stop (Échap)").clicked() {
+                                    self.arreter();
+                                }
+                                if !vide && ui.add(egui::Button::new(RichText::new("Interrompre et envoyer").size(12.5)).corner_radius(th.r(10))).on_hover_text("Ctrl+Entrée").clicked() {
+                                    a_interrompre = true;
+                                }
+                            }
+                            let (u, f) = self.jauge();
+                            jauge(ui, &th, u as f32 / f.max(1) as f32, &format!("Contexte : {u} / {f} tokens (≈)"));
+                        });
+                    });
+                });
+        });
+        ui.add_space(8.0);
+        if a_interrompre {
+            self.interrompre_et_envoyer(ctx);
+        } else if a_envoyer {
+            self.envoyer_saisie(ctx);
+            self.focus_saisie = true;
+        }
+    }
+
+    /// Les puces sous la saisie : niveau de réflexion, mode d'autorisation, mode rapide.
+    fn puces_saisie(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme;
+        let refl = self.reflexion_choisie();
+        ui.menu_button(RichText::new(format!("💭 {}", refl.libelle())).size(12.5), |ui| {
+            ui.label(RichText::new("Niveau de réflexion").color(th.faible).size(12.0));
+            for n in reflexion::TOUS {
+                if ui.selectable_label(n == refl, n.libelle()).clicked() {
+                    self.reglages.reflexion = n.id().into();
+                    self.sauver_reglages();
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Niveau de réflexion (Auto = selon la question)");
+        let mode = self.autor.mode();
+        let couleur = if mode == ModePermission::ToutAutoriser { th.danger } else { th.texte };
+        ui.menu_button(RichText::new(format!("🛡 {}", mode.court())).size(12.5).color(couleur), |ui| {
+            ui.label(RichText::new("Autorisations (Maj+Tab)").color(th.faible).size(12.0));
+            for m in autorisations::MODES {
+                if ui.selectable_label(m == mode, m.libelle()).clicked() {
+                    self.choisir_permission(m);
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Mode d'autorisation des actions de l'agent");
+        let rapide = self.reglages.rapide;
+        if ui.selectable_label(rapide, RichText::new("⚡ Rapide").size(12.5)).on_hover_text("Modèle le plus rapide disponible, réflexion au minimum").clicked() {
+            self.reglages.rapide = !rapide;
+            self.sauver_reglages();
+        }
+    }
+
+    pub fn choisir_permission(&mut self, m: ModePermission) {
+        if m == ModePermission::ToutAutoriser {
+            self.confirmer_libre = true;
+        } else {
+            self.autor.tout_autoriser = false;
+            self.autor.base = Some(m);
+            self.sauver_reglages();
+        }
+    }
+
+    // ------------------------------------------------------------ le fil de messages
+
+    fn zone_chat(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let th = self.theme;
+        let Some(i) = self.index_conv(self.actuelle) else { return };
+        let gen_msg = self.generation.as_ref().map(|g| g.msg);
+        let travaille = self.generation.is_some();
+        let temps = ctx.input(|i| i.time);
+        let mut actions: Vec<Action> = Vec::new();
+        let nb = self.convs[i].messages.len();
+        egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+            let largeur = ui.available_width().min(th.colonne);
+            ui.vertical_centered(|ui| {
+                ui.set_max_width(largeur);
+                ui.add_space(16.0);
+                if nb == 0 {
+                    ecran_accueil(ui, &th, temps, &mut actions);
+                }
+                for (idx, m) in self.convs[i].messages.iter().enumerate() {
+                    let alpha = self.anim.get(&m.id).map(|t| (t.elapsed().as_secs_f32() / if th.effets_lumineux { 0.30 } else { 0.18 }).min(1.0)).unwrap_or(1.0);
+                    let en_cours = gen_msg == Some(m.id);
+                    let dernier = idx + 1 == nb;
+                    let editer = self.edition.as_ref().is_some_and(|(id, _)| *id == m.id);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.set_opacity(alpha);
+                        if editer {
+                            if let Some((_, texte)) = self.edition.as_mut() {
+                                ui.add(egui::TextEdit::multiline(texte).desired_width(f32::INFINITY).desired_rows(3));
+                                ui.horizontal(|ui| {
+                                    if ui.add(egui::Button::new(RichText::new("Renvoyer").color(th.texte_sur_accent)).fill(th.accent)).clicked() {
+                                        actions.push(Action::Modifier(m.id, texte.clone()));
+                                    }
+                                    if ui.button("Annuler").clicked() {
+                                        actions.push(Action::Modifier(m.id, String::new()));
+                                    }
+                                });
+                            }
+                        } else {
+                            let rect = message(ui, m, &th, en_cours, temps, largeur, &mut self.reflexion_ouverte);
+                            let survol = ui.rect_contains_pointer(rect);
+                            barre_actions(ui, &th, m, idx, survol || dernier, travaille, &mut actions);
+                            if m.plan && dernier && !travaille {
+                                ui.horizontal(|ui| {
+                                    if ui.add(egui::Button::new(RichText::new("Valider le plan").color(th.texte_sur_accent)).fill(th.accent)).clicked() {
+                                        actions.push(Action::ValiderPlan);
+                                    }
+                                    if ui.button("Modifier").clicked() {
+                                        actions.push(Action::ModifierPlan);
+                                    }
+                                });
+                            }
+                        }
+                    });
+                    ui.add_space(if th.sans_bulle_ia { 18.0 } else { 10.0 });
+                }
+                ui.add_space(10.0);
+            });
+        });
+        for a in actions {
+            match a {
+                Action::Suggestion(s) => {
+                    self.saisie = s;
+                    self.envoyer_saisie(ctx);
+                }
+                Action::Copier(t) => ctx.copy_text(t),
+                Action::Reessayer(idx) => {
+                    if self.generation.is_none() {
+                        if let Some(i) = self.index_conv(self.actuelle) {
+                            self.convs[i].messages.truncate(idx);
+                            self.demarrer(ctx, None, None);
+                        }
+                    }
+                }
+                Action::DebutEdition(id, texte) => self.edition = Some((id, texte)),
+                Action::Modifier(id, texte) => {
+                    self.edition = None;
+                    if !texte.trim().is_empty() && self.generation.is_none() {
+                        if let Some(i) = self.index_conv(self.actuelle) {
+                            if let Some(pos) = self.convs[i].messages.iter().position(|m| m.id == id) {
+                                self.convs[i].messages.truncate(pos);
+                            }
+                            self.demarrer(ctx, Some(texte), None);
+                        }
+                    }
+                }
+                Action::ValiderPlan => {
+                    self.autor.base = Some(ModePermission::Demander);
+                    self.sauver_reglages();
+                    self.saisie = "Le plan est validé : exécute-le maintenant.".into();
+                    self.envoyer_saisie(ctx);
+                }
+                Action::ModifierPlan => {
+                    self.saisie = "Modifie le plan : ".into();
+                    self.focus_saisie = true;
+                }
+            }
+        }
+        if self.generation.is_some() || self.anim.values().any(|t| t.elapsed() < Duration::from_millis(350)) {
+            ctx.request_repaint_after(Duration::from_millis(if th.effets_lumineux { 40 } else { 90 }));
+        } else {
+            self.anim.clear();
+        }
+    }
+
+    fn galerie_bots(&mut self, ui: &mut egui::Ui) {
+        let th = self.theme;
+        ui.add_space(24.0);
+        ui.vertical_centered(|ui| {
+            ui.set_max_width(th.colonne.max(820.0));
+            ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                ui.label(RichText::new("Bots").size(26.0).strong());
+                ui.label(RichText::new("Des assistants autonomes pour des tâches précises. Exemples non fonctionnels : tout sera branché à l'étape suivante.").color(th.faible));
+                ui.add_space(14.0);
+                let exemples = [
+                    ("🔔", "Veilleur de prix", "Surveille un produit et te prévient quand le prix baisse."),
+                    ("🌅", "Résumé du matin", "Chaque matin : météo, agenda, tâches et actualités."),
+                    ("💬", "Veilleur Discord", "Lit un salon et résume les messages importants."),
+                ];
+                ui.horizontal_wrapped(|ui| {
+                    for (ic, nom, desc) in exemples {
+                        egui::Frame::new().fill(th.carte).stroke(Stroke::new(1.0, th.bordure)).corner_radius(th.r(16)).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
+                            ui.set_width(250.0);
+                            ui.set_min_height(130.0);
+                            ui.label(RichText::new(ic).size(26.0));
+                            ui.label(RichText::new(nom).strong().size(16.0));
+                            ui.add(egui::Label::new(RichText::new(desc).color(th.faible).size(13.0)).wrap());
+                            ui.add_space(6.0);
+                            ui.add_enabled(false, egui::Button::new("Exemple (bientôt)"));
+                        });
+                    }
+                    let r = egui::Frame::new().stroke(Stroke::new(1.0, th.accent_txt)).corner_radius(th.r(16)).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
+                        ui.set_width(250.0);
+                        ui.set_min_height(130.0);
+                        ui.vertical_centered(|ui| {
+                            ui.add_space(22.0);
+                            ui.label(RichText::new("+").size(32.0).color(th.accent_txt));
+                            ui.label(RichText::new("Créer un bot").strong().color(th.accent_txt));
+                        });
+                    });
+                    r.response.on_hover_text("Bientôt disponible");
+                });
+            });
+        });
+    }
+
+    fn notifications(&mut self, ctx: &egui::Context) {
+        self.notifs.retain(|(_, t)| t.elapsed() < Duration::from_secs(6));
+        if self.notifs.is_empty() {
+            return;
+        }
+        let th = self.theme;
+        egui::Area::new(egui::Id::new("notifs")).anchor(egui::Align2::RIGHT_BOTTOM, [-18.0, -18.0]).order(egui::Order::Tooltip).show(ctx, |ui| {
+            for (t, _) in &self.notifs {
+                egui::Frame::new().fill(th.carte).stroke(Stroke::new(1.0, th.accent)).corner_radius(th.r(12)).shadow(th.ombre_douce(18)).inner_margin(egui::Margin::symmetric(14, 10)).show(ui, |ui| {
+                    ui.label(RichText::new(format!("🔔 {t}")).color(th.texte));
+                });
+                ui.add_space(4.0);
+            }
+        });
+        ctx.request_repaint_after(Duration::from_millis(500));
+    }
+
+    fn confirmation_libre(&mut self, ctx: &egui::Context) {
+        if !self.confirmer_libre {
+            return;
+        }
+        let th = self.theme;
+        egui::Window::new("⚠ TOUT AUTORISER").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            ui.label(RichText::new("Tu le sais, c'est risqué. Jarvis obéira à tout.").size(17.0).strong().color(th.danger));
+            ui.label("Plus aucun accord ne sera demandé, même pour les actions dangereuses.");
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.add(egui::Button::new(RichText::new("Je le sais, activer").color(th.libre_texte)).fill(th.libre_fond)).clicked() {
+                    self.autor.tout_autoriser = true;
+                    self.confirmer_libre = false;
+                    self.sauver_reglages();
+                }
+                if ui.button("Annuler").clicked() {
+                    self.confirmer_libre = false;
+                }
+            });
+        });
+    }
+}
+
+// ---------------------------------------------------------------- éléments dessinés
+
+pub fn voyant(ui: &mut egui::Ui, c: Color32) {
+    let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+    ui.painter().circle_filled(r.center(), 4.5, c);
+    ui.painter().circle_stroke(r.center(), 6.0, Stroke::new(1.0, c.gamma_multiply(0.4)));
+}
+
+pub fn abreger(s: &str, max: usize) -> String {
+    if s.chars().count() > max { s.chars().take(max).collect::<String>() + "…" } else { s.to_string() }
+}
+
+fn ligne(ui: &mut egui::Ui, nom: &str, valeur: &str, th: &Theme) {
+    ui.horizontal_top(|ui| {
+        ui.label(RichText::new(nom).color(th.faible).size(13.0));
+        ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+            ui.add(egui::Label::new(RichText::new(valeur).strong().size(13.0)).wrap());
+        });
+    });
+}
+
+pub fn ligne_nav_fond(ui: &egui::Ui, th: &Theme, rect: egui::Rect, actif: bool, survol: bool) {
+    if actif {
+        ui.painter().rect_filled(rect, th.r(9), th.carte);
+        if th.effets_lumineux {
+            let barre = egui::Rect::from_min_size(rect.left_top() + egui::vec2(0.0, 7.0), egui::vec2(3.0, rect.height() - 14.0));
+            ui.painter().rect_filled(barre, 2.0, th.accent);
+        }
+    } else if survol {
+        ui.painter().rect_filled(rect, th.r(9), th.carte.gamma_multiply(0.6));
+    }
+}
+
+/// Un sélecteur à segments. Renvoie l'identifiant choisi s'il change. Un élément avec une infobulle `Some` est grisé.
+pub fn segments(ui: &mut egui::Ui, th: &Theme, items: &[(String, &str, Option<String>)], courant: &str) -> Option<String> {
+    let mut choix = None;
+    egui::Frame::new().fill(th.carte).stroke(Stroke::new(1.0, th.bordure)).corner_radius(th.r(10)).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        ui.horizontal(|ui| {
+            for (texte, id, grise) in items {
+                let actif = *id == courant;
+                let desactive = grise.is_some();
+                let col = if actif { th.texte_sur_accent } else if desactive { th.faible } else { th.texte };
+                let r = ui.add_enabled(
+                    !desactive,
+                    egui::Button::new(RichText::new(texte).size(13.0).color(col)).fill(if actif { th.accent } else { Color32::TRANSPARENT }).stroke(Stroke::NONE).corner_radius(th.r(8)).min_size(egui::vec2(0.0, 24.0)),
+                );
+                let r = if let Some(tip) = grise { r.on_disabled_hover_text(tip) } else { r };
+                if r.clicked() && !actif {
+                    choix = Some(id.to_string());
+                }
+            }
+        });
+    });
+    choix
+}
+
+/// Le bouton d'envoi : rond (carré arrondi pour les thèmes sobres).
+fn bouton_rond(ui: &mut egui::Ui, th: &Theme, symbole: &str, fond: Color32, texte: Color32, actif: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::click());
+    let f = if actif {
+        if resp.hovered() {
+            if th.sans_bulle_ia { th.accent_survol } else { fond.gamma_multiply(1.15) }
+        } else {
+            fond
+        }
+    } else {
+        th.carte_survol
+    };
+    if th.sans_bulle_ia {
+        ui.painter().rect_filled(rect, 10.0, f);
+    } else {
+        ui.painter().circle_filled(rect.center(), 17.0, f);
+    }
+    ui.painter().text(rect.center(), egui::Align2::CENTER_CENTER, symbole, egui::FontId::proportional(16.0), if actif { texte } else { th.faible });
+    resp
+}
+
+/// L'anneau « 34 % du contexte ».
+fn jauge(ui: &mut egui::Ui, th: &Theme, ratio: f32, tip: &str) {
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(48.0, 24.0), egui::Sense::hover());
+    let c = egui::pos2(rect.left() + 10.0, rect.center().y);
+    let r = ratio.clamp(0.0, 1.0);
+    let couleur = if ratio >= 0.9 { th.danger } else if ratio >= 0.7 { th.avert } else { th.accent_txt };
+    ui.painter().circle_stroke(c, 8.0, Stroke::new(2.5, th.bordure));
+    if r > 0.0 {
+        let n = 36;
+        let pts: Vec<egui::Pos2> = (0..=n)
+            .map(|k| {
+                let a = -std::f32::consts::FRAC_PI_2 + (k as f32 / n as f32) * r * std::f32::consts::TAU;
+                c + egui::vec2(a.cos(), a.sin()) * 8.0
+            })
+            .collect();
+        ui.painter().add(egui::Shape::line(pts, Stroke::new(2.5, couleur)));
+    }
+    ui.painter().text(egui::pos2(rect.left() + 22.0, rect.center().y), egui::Align2::LEFT_CENTER, format!("{}%", (ratio * 100.0).round() as u32), egui::FontId::proportional(11.5), th.faible);
+    resp.on_hover_text(tip);
+}
+
+/// L'avatar de Jarvis : un cercle lumineux dessiné (version sobre : anneau et initiale).
+pub fn avatar(ui: &mut egui::Ui, th: &Theme, taille: f32, temps: f64, vivant: bool) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(taille, taille), egui::Sense::hover());
+    let c = rect.center();
+    let p = ui.painter();
+    if th.effets_lumineux {
+        let pulse = if vivant { ((temps * 2.0).sin() * 0.5 + 0.5) as f32 } else { 0.4 };
+        for (k, a) in [(1.0, 0.10), (0.82, 0.16), (0.66, 0.26)] {
+            p.circle_filled(c, taille * 0.5 * k * (1.0 + 0.06 * pulse), th.accent.gamma_multiply(a));
+        }
+        p.circle_filled(c, taille * 0.30, th.accent);
+        p.circle_filled(c - egui::vec2(taille * 0.07, taille * 0.08), taille * 0.10, th.texte_sur_accent.gamma_multiply(0.35));
+    } else {
+        p.circle_filled(c, taille * 0.5, th.carte);
+        p.circle_stroke(c, taille * 0.5, Stroke::new(1.0, th.bordure));
+        p.text(c, egui::Align2::CENTER_CENTER, "J", egui::FontId::new(taille * 0.55, egui::FontFamily::Name("serif".into())), th.accent_txt);
+    }
+}
+
+pub fn logo_petit(ui: &mut egui::Ui, th: &Theme) {
+    avatar(ui, th, 26.0, 0.0, false);
+}
+
+/// L'écran d'accueil : gros logo animé et 4 cartes de suggestions.
+fn ecran_accueil(ui: &mut egui::Ui, th: &Theme, temps: f64, actions: &mut Vec<Action>) {
+    ui.add_space(30.0);
+    ui.vertical_centered(|ui| {
+        let t = if th.effets_lumineux { temps } else { 0.0 };
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(110.0, 110.0), egui::Sense::hover());
+        let c = rect.center();
+        let p = ui.painter();
+        if th.effets_lumineux {
+            for k in 0..3 {
+                let ph = ((t * 0.8 + k as f64 * 0.33) % 1.0) as f32;
+                p.circle_stroke(c, 28.0 + ph * 28.0, Stroke::new(1.5, th.accent.gamma_multiply(0.5 * (1.0 - ph))));
+            }
+            p.circle_filled(c, 40.0, th.accent.gamma_multiply(0.18));
+            p.circle_filled(c, 28.0, th.accent);
+            p.circle_filled(c - egui::vec2(8.0, 9.0), 10.0, th.texte_sur_accent.gamma_multiply(0.35));
+        } else {
+            p.circle_filled(c, 34.0, th.carte);
+            p.circle_stroke(c, 34.0, Stroke::new(1.0, th.bordure));
+            p.text(c, egui::Align2::CENTER_CENTER, "J", egui::FontId::new(36.0, egui::FontFamily::Name("serif".into())), th.accent_txt);
+        }
+        ui.add_space(8.0);
+        let titre = RichText::new("Bonjour, je suis Jarvis").size(28.0).strong();
+        ui.label(if th.serif { titre.family(egui::FontFamily::Name("serif".into())) } else { titre });
+        ui.label(RichText::new("Pose-moi une question, ou essaie une de ces idées.").color(th.faible).size(15.0));
+        ui.add_space(20.0);
+        let cartes = [
+            ("🤖", "Où est mon bot ?", "Retrouve l'état de tes bots et de Jarvis"),
+            ("📅", "Résume ma journée", "Tâches, rappels et conversations du jour"),
+            ("🗂", "Range mes téléchargements", "Propose un classement du dossier"),
+            ("📰", "Quoi de neuf en IA ?", "Les nouveautés, en quelques lignes"),
+        ];
+        let l = ((ui.available_width() - 12.0) / 2.0).min(360.0);
+        for ligne in cartes.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - 2.0 * l - 10.0) / 2.0).max(0.0));
+                for (ic, titre, sous) in ligne {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(l, 74.0), egui::Sense::click());
+                    let f = if resp.hovered() { th.carte_survol } else { th.carte };
+                    ui.painter().rect(rect, th.r(14), f, Stroke::new(1.0, if resp.hovered() { th.accent } else { th.bordure }), egui::StrokeKind::Inside);
+                    ui.painter().text(rect.left_top() + egui::vec2(16.0, 22.0), egui::Align2::LEFT_CENTER, *ic, egui::FontId::proportional(20.0), th.accent_txt);
+                    ui.painter().text(rect.left_top() + egui::vec2(46.0, 22.0), egui::Align2::LEFT_CENTER, *titre, egui::FontId::proportional(15.0), th.texte);
+                    ui.painter().text(rect.left_top() + egui::vec2(46.0, 48.0), egui::Align2::LEFT_CENTER, *sous, egui::FontId::proportional(12.5), th.faible);
+                    if resp.clicked() {
+                        actions.push(Action::Suggestion(titre.to_string()));
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Une ligne de petits boutons sous le message : copier, réessayer, modifier, tokens au survol.
+fn barre_actions(ui: &mut egui::Ui, th: &Theme, m: &Message, idx: usize, visible: bool, travaille: bool, actions: &mut Vec<Action>) {
+    let user = m.role == "user";
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 22.0), if user { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+        if !visible || m.contenu.is_empty() {
+            return;
+        }
+        let petit = |t: &str| egui::Button::new(RichText::new(t).size(12.0).color(th.faible)).frame(false);
+        if ui.add(petit("📋 Copier")).clicked() {
+            actions.push(Action::Copier(m.contenu.clone()));
+        }
+        if user && !travaille && ui.add(petit("✏ Modifier")).clicked() {
+            actions.push(Action::DebutEdition(m.id, m.contenu.clone()));
+        }
+        if !user && !travaille && ui.add(petit("↻ Réessayer")).clicked() {
+            actions.push(Action::Reessayer(idx));
+        }
+        let tokens = m.contenu.chars().count() / 4;
+        let cout = estimer_cout(&m.fournisseur, 0, tokens);
+        ui.label(RichText::new(format!("≈ {tokens} tokens{}", if cout > 0.0 && !user { format!(" · ≈ {cout:.4} $") } else { String::new() })).size(11.5).color(th.faible));
+    });
+}
+
+/// Prix indicatifs (dollars par million de tokens, entrée / sortie) : une estimation, pas une facture.
+pub fn prix(fournisseur: &str) -> (f64, f64) {
+    let f = fournisseur.to_lowercase();
+    if f.contains("anthropic") {
+        (3.0, 15.0)
+    } else if f.contains("openai") {
+        (0.4, 1.6)
+    } else if f.contains("gemini") || f.contains("google") {
+        (0.3, 2.5)
+    } else if f.contains("mistral") {
+        (0.2, 0.6)
+    } else if f.contains("deepseek") {
+        (0.27, 1.1)
+    } else if f.contains("groq") {
+        (0.15, 0.6)
+    } else {
+        (0.0, 0.0) // NVIDIA (crédits gratuits), serveurs locaux, GitHub Models, OpenRouter variable
+    }
+}
+
+pub fn estimer_cout(fournisseur: &str, tokens_in: usize, tokens_out: usize) -> f64 {
+    let (pi, po) = prix(fournisseur);
+    (tokens_in as f64 * pi + tokens_out as f64 * po) / 1_000_000.0
+}
+
+/// Un message du fil. Renvoie son rectangle (pour détecter le survol).
+fn message(ui: &mut egui::Ui, m: &Message, th: &Theme, en_cours: bool, temps: f64, largeur: f32, ouverts: &mut HashMap<u64, bool>) -> egui::Rect {
+    let user = m.role == "user";
+    if user {
+        let g = ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
+            egui::Frame::new()
+                .fill(th.bulle_user)
+                .stroke(if th.sans_bulle_ia { Stroke::new(1.0, th.bordure) } else { Stroke::new(1.0, th.accent2.gamma_multiply(0.4)) })
+                .corner_radius(th.r(16))
+                .shadow(th.ombre_douce(12))
+                .inner_margin(egui::Margin::symmetric(16, 11))
+                .show(ui, |ui| {
+                    ui.set_max_width(largeur * 0.78);
+                    ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                        ui.add(egui::Label::new(RichText::new(&m.contenu).size(15.0).color(th.texte_user)).wrap());
+                        if m.injecte {
+                            ui.label(RichText::new("reçu pendant le travail").size(11.5).color(th.texte_user.gamma_multiply(0.7)));
+                        }
+                    });
+                });
+        });
+        return g.response.rect;
+    }
+    // assistant
+    let contenu = |ui: &mut egui::Ui, ouverts: &mut HashMap<u64, bool>| {
+        ui.horizontal(|ui| {
+            avatar(ui, th, 24.0, temps, en_cours);
+            ui.label(RichText::new("Jarvis").strong().size(14.0));
+            if !m.fournisseur.is_empty() {
+                let (txt, col) = if m.secours { ("Secours", th.avert) } else if m.local { ("💻 Local", th.succes) } else { ("☁️ Cloud", th.accent_txt) };
+                egui::Frame::new().fill(col.gamma_multiply(0.16)).corner_radius(th.r(6)).inner_margin(egui::Margin::symmetric(7, 1)).show(ui, |ui| {
+                    ui.label(RichText::new(txt).size(11.5).strong().color(col));
+                });
+                ui.label(RichText::new(format!("{} · {}", m.fournisseur, m.modele)).size(11.5).color(th.faible));
+            }
+            if !m.heure.is_empty() {
+                ui.label(RichText::new(&m.heure).size(11.5).color(th.faible));
+            }
+        });
+        ui.add_space(4.0);
+        if !m.plan_liste.is_empty() {
+            liste_plan(ui, &m.plan_liste, th);
+            ui.add_space(6.0);
+        }
+        bloc_web(ui, m, th);
+        // le bloc « 💭 Réflexion »
+        if !m.reflexion.is_empty() {
+            let ouvert = ouverts.get(&m.id).copied().unwrap_or(en_cours && m.contenu.is_empty());
+            let titre = if m.reflexion_s > 0 { format!("💭 Réflexion ({} s)", m.reflexion_s) } else if en_cours && m.contenu.is_empty() { "💭 Réflexion en cours…".to_string() } else { "💭 Réflexion".to_string() };
+            let r = egui::CollapsingHeader::new(RichText::new(titre).size(13.0).color(th.faible)).id_salt(("refl", m.id)).open(Some(ouvert)).show(ui, |ui| {
+                ui.add(egui::Label::new(RichText::new(&m.reflexion).size(13.0).italics().color(th.faible)).wrap());
+            });
+            if r.header_response.clicked() {
+                ouverts.insert(m.id, !ouvert);
+            }
+            ui.add_space(4.0);
+        }
+        if m.contenu.is_empty() && en_cours {
+            if m.reflexion.is_empty() {
+                ui.horizontal(|ui| {
+                    for k in 0..3 {
+                        let phase = if th.effets_lumineux { ((temps * 3.0 - k as f64 * 0.6).sin() * 0.5 + 0.5) as f32 } else { 0.5 };
+                        let (r, _) = ui.allocate_exact_size(egui::vec2(10.0, 14.0), egui::Sense::hover());
+                        let haut = if th.effets_lumineux { phase * 4.0 } else { 0.0 };
+                        ui.painter().circle_filled(r.center() - egui::vec2(0.0, haut), 3.5, th.accent_txt.gamma_multiply(0.35 + 0.65 * phase));
+                    }
+                    ui.label(RichText::new("Jarvis réfléchit…").size(13.0).color(th.faible));
+                });
+            }
+        } else {
+            markdown::afficher(ui, &m.contenu, th, en_cours, temps);
+        }
+        liste_sources(ui, m, th);
+    };
+    if th.sans_bulle_ia {
+        let g = ui.scope(|ui| {
+            ui.set_width(largeur);
+            contenu(ui, ouverts);
+        });
+        g.response.rect
+    } else {
+        let g = egui::Frame::new().fill(th.bulle_ia).stroke(Stroke::new(1.0, th.bordure)).corner_radius(th.r(16)).shadow(th.ombre_douce(14)).inner_margin(egui::Margin::symmetric(16, 12)).show(ui, |ui| {
+            ui.set_width(largeur * 0.94 - 34.0);
+            contenu(ui, ouverts);
+        });
+        g.response.rect
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = &root.ctx().clone();
+        self.traiter_evenements(ctx);
+        self.suivre_theme(ctx);
+        self.moteur_automatisations(ctx);
+        let th = self.theme;
+        let toujours_avant = self.autor.toujours.len();
+
+        // la barre de titre Windows suit le thème (la fenêtre n'existe qu'après la première image)
+        if self.dwm_indice != th.indice || self.dwm_essais < 6 {
+            self.dwm_essais = self.dwm_essais.saturating_add(1);
+            themes::barre_de_titre(&th);
+            self.dwm_indice = th.indice;
+        }
+
+        // raccourcis : Maj+Tab (mode d'autorisation), Échap (stop, ou retour des réglages)
+        if ctx.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab)) {
+            let suivant = self.autor.mode().suivant();
+            self.choisir_permission(suivant);
+        }
+        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+            if self.vue == Vue::Reglages {
+                self.vue = Vue::Chat;
+            } else if self.generation.is_some() {
+                self.arreter();
+            }
+        }
+
+        // fond (dégradé ou plat) et décor animé du thème
+        let plein = root.max_rect();
+        th.peindre_fond(root.painter(), plein);
+        if self.reglages.decors && self.reglages.mode_app != "bots" && self.vue == Vue::Chat {
+            th.peindre_decor(root.painter(), plein, ctx.input(|i| i.time));
+            if th.deco != 0 {
+                ctx.request_repaint_after(Duration::from_millis(50));
+            }
+        }
+
+        if self.vue == Vue::Reglages {
+            reglages_pages::afficher(self, root, ctx);
+        } else {
+            self.vue_chat(root, ctx);
+        }
+
+        self.confirmation_libre(ctx);
+        self.notifications(ctx);
+        reglages_pages::assistant_premier_lancement(self, ctx);
+
+        // MODE LIBRE : bordure rouge tout autour de la fenêtre
+        if self.autor.tout_autoriser {
+            let r = ctx.content_rect();
+            ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("bordure_libre"))).rect_stroke(r.shrink(1.5), 0.0, Stroke::new(3.0, th.libre_fond), egui::StrokeKind::Inside);
+        }
+
+        if self.autor.toujours.len() != toujours_avant {
+            self.sauver_reglages();
+        }
+        if self.sale && self.dernier_enregistrement.elapsed() > Duration::from_secs(10) {
+            self.sauver_conversations();
+        }
+        ctx.request_repaint_after(Duration::from_millis(1000));
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        if let Some(g) = &self.generation {
+            g.stop.store(true, Ordering::Relaxed);
+        }
+        self.sauver_conversations();
+        self.sauver_reglages();
+        self.sauver_autos();
+    }
+}
+
+impl App {
+    fn vue_chat(&mut self, root: &mut egui::Ui, ctx: &egui::Context) {
+        let th = self.theme;
+        if !self.autor.en_attente.is_empty() {
+            egui::Panel::top("accord").frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(10, 8))).show(root, |ui| {
+                if let Some(d) = autorisations::bandeau(ui, &self.autor, &th) {
+                    self.autor.repondre(d);
+                }
+            });
+        }
+        egui::Panel::top("entete").frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 8))).show(root, |ui| {
+            self.barre_haut(ui, ctx);
+        });
+        egui::Panel::left("gauche")
+            .resizable(false)
+            .exact_size(250.0)
+            .frame(egui::Frame::new().fill(th.panneau).stroke(Stroke::new(1.0, th.bordure)).inner_margin(egui::Margin::symmetric(10, 4)))
+            .show(root, |ui| self.colonne_gauche(ui));
+        let mut ouvert = self.reglages.panneau_droit;
+        egui::Panel::right("droite")
+            .resizable(false)
+            .exact_size(300.0)
+            .frame(egui::Frame::new().fill(th.panneau).stroke(Stroke::new(1.0, th.bordure)).inner_margin(egui::Margin::symmetric(12, 4)))
+            .show_collapsible(root, &mut ouvert, |ui| self.colonne_droite(ui));
+        let mode = self.reglages.mode_app.clone();
+        if mode != "bots" {
+            egui::Panel::bottom("saisie").frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0))).show(root, |ui| {
+                self.zone_saisie(ui, ctx);
+            });
+        }
+        egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0))).show(root, |ui| {
+            if mode == "bots" {
+                self.galerie_bots(ui);
+            } else {
+                self.zone_chat(ui, ctx);
+            }
+        });
+    }
+}
+
+// ---------------------------------------------------------------- activité, plan et sources
+
+/// Une ligne de l'onglet « Activité » : icône, heure, statut, durée ; extrait ou paramètres dépliables ; URL cliquable.
+fn ligne_activite(ui: &mut egui::Ui, l: &Ligne, th: &Theme) {
+    let (icone, titre, detail) = l.evt.resume();
+    egui::Frame::new().fill(th.carte).stroke(Stroke::new(1.0, th.bordure)).corner_radius(th.r(10)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icone).size(14.0));
+            ui.label(RichText::new(&l.heure).monospace().size(11.0).color(th.accent_txt));
+            ui.label(RichText::new(l.statut.icone()).size(12.0));
+            if l.duree_ms > 0 {
+                ui.label(RichText::new(if l.duree_ms >= 1000 { format!("{:.1} s", l.duree_ms as f32 / 1000.0) } else { format!("{} ms", l.duree_ms) }).size(11.0).color(th.faible));
+            }
+        });
+        ui.add(egui::Label::new(RichText::new(titre).strong().size(12.5)).wrap());
+        match &l.evt {
+            EvenementActivite::PageOuverte { url, .. } => {
+                if ui.link(RichText::new(abreger(url, 70)).size(11.5)).on_hover_text(format!("Ouvrir dans le navigateur : {url}")).clicked() {
+                    crate::outils_pc::ouvrir_url(url);
+                }
+            }
+            EvenementActivite::PageLue { extrait, .. } => {
+                egui::CollapsingHeader::new(RichText::new("Voir l'extrait lu").size(12.0).color(th.faible)).id_salt(("ext", l.id)).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(extrait).size(11.5).color(th.faible)).wrap());
+                });
+            }
+            EvenementActivite::OutilAppele { args, resultat, .. } => {
+                if l.statut != Statut::EnCours && !resultat.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(abreger(&resultat.replace('\n', " "), 110)).size(11.5).color(th.faible)).wrap());
+                }
+                egui::CollapsingHeader::new(RichText::new("Détails").size(12.0).color(th.faible)).id_salt(("det", l.id)).show(ui, |ui| {
+                    ui.add(egui::Label::new(RichText::new(format!("Paramètres : {}", if args.is_empty() { "(aucun)" } else { args })).monospace().size(11.0)).wrap());
+                    ui.add(egui::Label::new(RichText::new(format!("Résultat : {}", abreger(resultat, 600))).size(11.5).color(th.faible)).wrap());
+                });
+            }
+            _ => {
+                if !detail.is_empty() {
+                    ui.add(egui::Label::new(RichText::new(detail).size(12.0).color(th.faible)).wrap());
+                }
+            }
+        }
+    });
+}
+
+/// La liste d'étapes de l'agent avec cases à cocher (affichage seul).
+fn liste_plan(ui: &mut egui::Ui, etapes: &[crate::stockage::EtapePlan], th: &Theme) {
+    let faites = etapes.iter().filter(|e| e.fait).count();
+    ui.label(RichText::new(format!("📋 Plan · {faites}/{} étapes", etapes.len())).strong().size(13.0).color(th.accent_txt));
+    for e in etapes {
+        let (case, t) = if e.fait { ("☑", RichText::new(&e.texte).size(13.0).strikethrough().color(th.faible)) } else { ("☐", RichText::new(&e.texte).size(13.0)) };
+        ui.horizontal_top(|ui| {
+            ui.label(RichText::new(case).size(14.0).color(if e.fait { th.succes } else { th.texte }));
+            ui.add(egui::Label::new(t).wrap());
+        });
+    }
+}
+
+/// Le bloc repliable « 🔎 A cherché « … » · 6 sites consultés » au-dessus de la réponse.
+fn bloc_web(ui: &mut egui::Ui, m: &Message, th: &Theme) {
+    let lues: Vec<&crate::stockage::SourceWeb> = m.sources.iter().filter(|s| s.lu).collect();
+    if m.recherches.is_empty() && lues.is_empty() {
+        return;
+    }
+    let q = match m.recherches.as_slice() {
+        [] => String::new(),
+        [a] => format!("A cherché « {} »", abreger(a, 60)),
+        [a, reste @ ..] => format!("A cherché « {} » et {} autre(s)", abreger(a, 50), reste.len()),
+    };
+    let titre = match (q.is_empty(), lues.len()) {
+        (false, 0) => format!("🔎 {q}"),
+        (false, n) => format!("🔎 {q} · {n} site{} consulté{}", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }),
+        (true, n) => format!("🌐 {n} site{} consulté{}", if n > 1 { "s" } else { "" }, if n > 1 { "s" } else { "" }),
+    };
+    egui::CollapsingHeader::new(RichText::new(titre).size(13.0).color(th.faible)).id_salt(("web", m.id)).show(ui, |ui| {
+        for r in &m.recherches {
+            ui.label(RichText::new(format!("🔎 {r}")).size(12.5).color(th.faible));
+        }
+        for s in &lues {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(format!("[{}]", s.n)).monospace().size(12.0).color(th.accent_txt));
+                if ui.link(RichText::new(format!("{} · {}", abreger(&s.titre, 50), crate::activite::domaine(&s.url))).size(12.5)).on_hover_text(&s.url).clicked() {
+                    crate::outils_pc::ouvrir_url(&s.url);
+                }
+            });
+        }
+    });
+    ui.add_space(4.0);
+}
+
+/// La liste « Sources » cliquable en bas de la réponse : les sources citées [n], sinon les pages lues.
+fn liste_sources(ui: &mut egui::Ui, m: &Message, th: &Theme) {
+    let mut a_montrer: Vec<&crate::stockage::SourceWeb> = m.sources.iter().filter(|s| m.contenu.contains(&format!("[{}]", s.n))).collect();
+    if a_montrer.is_empty() {
+        a_montrer = m.sources.iter().filter(|s| s.lu).collect();
+    }
+    if a_montrer.is_empty() {
+        return;
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new("Sources").strong().size(12.5).color(th.faible));
+    for s in a_montrer {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(format!("[{}]", s.n)).monospace().size(12.0).color(th.accent_txt));
+            let nom = if s.titre.is_empty() { crate::activite::domaine(&s.url) } else { format!("{} · {}", abreger(&s.titre, 60), crate::activite::domaine(&s.url)) };
+            if ui.link(RichText::new(nom).size(12.5)).on_hover_text(&s.url).clicked() {
+                crate::outils_pc::ouvrir_url(&s.url);
+            }
+        });
+    }
+}

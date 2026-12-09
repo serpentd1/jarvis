@@ -1,0 +1,33 @@
+[package]
+name = "jarvis-studio"
+version = "0.1.0"
+edition = "2024"
+description = "Jarvis Studio : une vraie fenetre de chat avec des agents IA, branchee sur toutes les API"
+
+[[bin]]
+name = "JarvisStudio"
+path = "src/main.rs"
+
+[dependencies]
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+ureq = { version = "2", features = ["json"] }
+windows-sys = { version = "0.61.2", features = [
+    "Win32_System_Registry",
+    "Win32_Graphics_Dwm",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Cryptography",
+    "Win32_System_SystemInformation",
+    "Win32_System_Memory",
+    "Win32_UI_Shell",
+    "Win32_System_Console",
+] }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+strip = true
