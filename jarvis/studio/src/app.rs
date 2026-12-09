@@ -49,7 +49,8 @@ pub type Tests = Arc<Mutex<HashMap<String, TestEtat>>>;
 pub type Modeles = Arc<Mutex<HashMap<String, Vec<String>>>>;
 
 /// Les commandes « / » de la zone de saisie.
-pub const COMMANDES: [(&str, &str); 8] = [
+pub const COMMANDES: [(&str, &str); 9] = [
+    ("/conseil", "Réunir le conseil des bots sur une question : /conseil <question>"),
     ("/aide", "Liste des commandes"),
     ("/clear", "Vider la conversation"),
     ("/compact", "Résumer l'ancien historique"),
@@ -99,7 +100,7 @@ pub struct App {
     sale: bool,
     dernier_enregistrement: Instant,
     dernier_id: u64,
-    focus_saisie: bool,
+    pub(crate) focus_saisie: bool,
     // file d'attente (écrire pendant que Jarvis travaille)
     pub file_attente: Vec<String>,
     boite: Arc<Mutex<VecDeque<String>>>,
@@ -117,6 +118,8 @@ pub struct App {
     pub etat_reglages: EtatReglages,
     pub assistant_etape: u8,
     pub compactage: bool,
+    /// Le mode Bots : bots, flux « Pour toi », journal des décisions, éditeur, conseil.
+    pub bots: crate::bots_ui::EtatBots,
 }
 
 impl App {
@@ -141,7 +144,16 @@ impl App {
         if reglages.mode_app == "bots" {
             reglages.mode_app = "agent".into(); // on ne démarre pas sur la galerie
         }
-        App {
+        let modeles: Modeles = Default::default();
+        if let Ok(mut m) = modeles.lock() {
+            for d in fournisseurs::catalogue() {
+                let l = crate::modeles::liste_ou_secours(d.id);
+                if !l.is_empty() {
+                    m.insert(d.id.to_string(), l);
+                }
+            }
+        }
+        let mut app = App {
             reglages,
             coffre: Coffre::charger(),
             convs,
@@ -158,7 +170,7 @@ impl App {
             dernier_controle_theme: Instant::now(),
             dwm_essais: 0,
             dwm_indice: usize::MAX,
-            modeles: Default::default(),
+            modeles,
             tests: Default::default(),
             saisie_cle: HashMap::new(),
             renommage: None,
@@ -185,7 +197,15 @@ impl App {
             etat_reglages: EtatReglages::default(),
             assistant_etape: 0,
             compactage: false,
-        }
+            bots: Default::default(),
+        };
+        app.initialiser_bots();
+        app
+    }
+
+    /// `--demo-bots galerie|editeur|flux|journal|conseil|chat|sousagent` : données de démonstration pour les captures d'écran.
+    pub fn demo_bots(&mut self, ctx: &egui::Context, vue: &str) {
+        crate::bots_ui::demo(self, ctx, vue);
     }
 
     /// `--demo-activite` : exécute VRAIMENT une recherche web et la lecture d'une page par les outils (sans IA) pour vérifier l'affichage
@@ -229,7 +249,7 @@ impl App {
 
     // ------------------------------------------------------------ outils internes
 
-    fn id_unique(&mut self) -> u64 {
+    pub(crate) fn id_unique(&mut self) -> u64 {
         let mut id = stockage::maintenant_ms();
         if id <= self.dernier_id {
             id = self.dernier_id + 1;
@@ -271,7 +291,7 @@ impl App {
     }
 
     pub fn nouvelle_conversation(&mut self) {
-        if let Some(c) = self.convs.iter().find(|c| c.messages.is_empty()) {
+        if let Some(c) = self.convs.iter().find(|c| c.messages.is_empty() && c.agent == "jarvis") {
             self.actuelle = c.id;
         } else {
             let mut c = Conversation::nouvelle();
@@ -303,8 +323,10 @@ impl App {
             g.stop.store(true, Ordering::Relaxed);
         }
         self.autor.tout_refuser();
+        self.arreter_bots();
     }
 
+    /// Récupère la liste des modèles chez le fournisseur (mise en cache JSON) ; en cas d'échec, la liste statique de secours reste affichée.
     pub fn lancer_modeles(&self, ctx: &egui::Context, id: &str) {
         let Some(f) = self.fournisseurs().into_iter().find(|f| f.id() == id) else { return };
         let (cache, ctx, id) = (self.modeles.clone(), ctx.clone(), id.to_string());
@@ -316,6 +338,15 @@ impl App {
             }
             ctx.request_repaint();
         });
+    }
+
+    /// Bouton « Actualiser » : tous les fournisseurs configurés (clé présente, ou serveur local joignable).
+    pub fn actualiser_tous_les_modeles(&self, ctx: &egui::Context) {
+        for f in self.fournisseurs() {
+            if f.configure() {
+                self.lancer_modeles(ctx, f.id());
+            }
+        }
     }
 
     pub fn lancer_test(&self, ctx: &egui::Context, id: &str) {
@@ -414,6 +445,10 @@ impl App {
         if texte.starts_with('/') && self.commande(ctx, &texte) {
             return;
         }
+        // « @Chercheur trouve… » : délégation à un bot (carte sous-agent dans le fil)
+        if !texte.starts_with('/') && texte.contains('@') && self.generation.is_none() && self.deleguer(ctx, &texte) {
+            return;
+        }
         if self.generation.is_some() {
             self.file_attente.push(texte.clone());
             if self.reglages.mode_app == "agent" {
@@ -444,7 +479,7 @@ impl App {
 
     /// Lance une réponse. `texte` : nouveau message de l'utilisateur (None = on régénère à partir de l'historique).
     /// `auto` : (modèle, mode, réflexion) imposés par une automatisation.
-    fn demarrer(&mut self, ctx: &egui::Context, texte: Option<String>, auto: Option<(String, String, Reflexion)>) {
+    pub(crate) fn demarrer(&mut self, ctx: &egui::Context, texte: Option<String>, auto: Option<(String, String, Reflexion)>) {
         let Some(i) = self.index_conv(self.actuelle) else { return };
         let (id_u, id_a) = (self.id_unique(), self.id_unique());
         let heure = stockage::heure()[..5].to_string();
@@ -461,15 +496,32 @@ impl App {
         let historique: Vec<(String, String)> = conv
             .messages
             .iter()
-            .filter(|m| m.id != id_a && !m.contenu.trim().is_empty() && !m.erreur)
-            .map(|m| (m.role.clone(), m.contenu.clone()))
+            .filter(|m| m.id != id_a && !m.contenu.trim().is_empty() && !m.erreur && m.sous_agent.as_ref().is_none_or(|s| s.statut == "ok" || s.statut == "echec"))
+            .map(|m| match &m.sous_agent {
+                // le résultat d'un sous-agent revient à l'agent principal comme un message d'information
+                Some(s) => ("user".to_string(), format!("[Résultat du sous-agent {} pour la tâche « {} »]\n{}", s.nom, s.tache, m.contenu)),
+                None => (m.role.clone(), m.contenu.clone()),
+            })
             .collect();
+        let a_des_sous_agents = conv.messages.iter().any(|m| m.sous_agent.is_some());
         let chars_entree: usize = historique.iter().map(|m| m.1.chars().count()).sum();
         let agent = conv.agent.clone();
-        let systeme = self.prompt_complet(&agent);
-        let (mode, mode_app, reflexion) = match auto {
-            Some(a) => a,
-            None => (self.reglages.mode.clone(), self.reglages.mode_app.clone(), self.reflexion_choisie()),
+        let bot = crate::agents::id_du_bot(&agent).and_then(|id| self.bots.bots.iter().find(|b| b.id == id)).cloned();
+        let mut systeme = match &bot {
+            Some(b) => b.prompt(&crate::bots::resumer_prefs(&crate::bots::charger_prefs(&b.id))),
+            None => self.prompt_complet(&agent),
+        };
+        if a_des_sous_agents {
+            systeme.push_str("\n\nDes sous-agents (bots) ont reçu des sous-tâches : leurs résultats apparaissent dans la conversation sous la forme « [Résultat du sous-agent …] ». Synthétise-les pour l'utilisateur sans refaire leur travail.");
+        }
+        let (mode, mode_app, reflexion) = match (auto, &bot) {
+            (Some(a), _) => a,
+            (None, Some(b)) => (
+                if b.fournisseur != "auto" { b.fournisseur.clone() } else { self.reglages.mode.clone() },
+                if b.outils.is_empty() { "chat".to_string() } else { "agent".to_string() },
+                if b.reflexion != "auto" { Reflexion::depuis(&b.reflexion) } else { self.reflexion_choisie() },
+            ),
+            (None, None) => (self.reglages.mode.clone(), self.reglages.mode_app.clone(), self.reflexion_choisie()),
         };
         let stop = Arc::new(AtomicBool::new(false));
         let conv_id = self.convs[i].id;
@@ -480,6 +532,16 @@ impl App {
         }
         let em = Emetteur::new(self.tx.clone(), ctx.clone(), conv_id, id_a);
         let cfg = ConfigOutils::construire(&self.reglages, &self.coffre, self.autor.mode(), em.clone(), stop.clone());
+        let mut registre = Registre::standard(&self.pont, cfg);
+        let (fournisseurs, mode) = match &bot {
+            Some(b) => {
+                registre.retenir(&b.outils);
+                let c = self.contexte_bots(ctx);
+                let (fs, m) = crate::bots_run::fournisseurs_du_bot(&c, b);
+                (fs, if b.fournisseur != "auto" { m } else { mode })
+            }
+            None => (self.fournisseurs(), mode),
+        };
         routeur::lancer(Travail {
             conv: conv_id,
             msg: id_a,
@@ -493,8 +555,8 @@ impl App {
             provenance: self.reglages.provenance.clone(),
             boite: self.boite.clone(),
             compacter: false,
-            fournisseurs: self.fournisseurs(),
-            registre: Registre::standard(&self.pont, cfg),
+            fournisseurs,
+            registre,
             em,
             max_etapes: self.reglages.max_etapes.clamp(1, 100),
             refus_auto: false,
@@ -604,6 +666,13 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                 self.notifier("Mode Plan : lecture seule");
             }
             "/bots" => self.reglages.mode_app = "bots".into(),
+            "/conseil" => {
+                if arg.is_empty() {
+                    self.notifier("Usage : /conseil <question à soumettre aux bots Prudent, Créatif et Efficace>");
+                } else {
+                    self.convoquer_conseil(ctx, &arg);
+                }
+            }
             "/aide" => {
                 let aide: String = COMMANDES.iter().map(|(c, d)| format!("- `{c}` : {d}\n")).collect();
                 let id = self.id_unique();
@@ -730,8 +799,13 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                 }
                 Evt::Fin { conv, msg, interrompu, plan } => self.fin(ctx, conv, msg, interrompu, plan),
                 Evt::Accord { outil, niveau, detail, reponse } => {
+                    // grosse décision (action Dangereux en mode Demander) : le conseil des bots donne son avis pendant que tu réfléchis
+                    if niveau == autorisations::Niveau::Dangereux && self.autor.mode() == ModePermission::Demander && self.bots.conseil.as_ref().is_none_or(|c| !c.ouvert || c.avis.iter().all(|a| a.is_some())) {
+                        self.convoquer_conseil(ctx, &format!("Un agent veut exécuter l'action dangereuse « {outil} » : {detail}. Faut-il l'autoriser ?"));
+                    }
                     self.autor.soumettre(Demande { outil, niveau, detail, reponse: Some(reponse) });
                 }
+                Evt::Bot(b) => self.traiter_bot(ctx, b),
             }
         }
     }
@@ -799,8 +873,11 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
         self.focus_saisie = true;
 
         // la suite : message envoyé avec « interrompre », file d'attente, ou compactage automatique
+        self.demarrer_sous_agents(ctx);
         if let Some(t) = self.envoi_apres_stop.take() {
             self.demarrer(ctx, Some(t), None);
+        } else if let Some(c) = self.bots.relance_apres.filter(|_| !etait_compactage) {
+            self.relancer_agent_principal(ctx, c);
         } else if !self.file_attente.is_empty() && !etait_compactage {
             let t = self.file_attente.remove(0);
             self.demarrer(ctx, Some(t), None);
@@ -825,6 +902,11 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
             return;
         }
         let Some(a) = self.autos.iter().find(|a| a.id == id).cloned() else { return };
+        if !a.bot.is_empty() {
+            // planning d'un bot : un tour du flux « Pour toi » (pas de conversation)
+            self.lancer_auto_bot(ctx, id);
+            return;
+        }
         // la conversation dédiée « Automatisations »
         let cid = match self.convs.iter().find(|c| c.titre == "Automatisations") {
             Some(c) => c.id,
@@ -928,11 +1010,11 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
             }
             // les 3 modes
             ui.add_space(14.0);
-            let local = self.reglages.provenance == "local";
+            let nouveaux = self.nouveautes_bots();
             let items = [
                 ("💬 Chat".to_string(), "chat", None),
                 ("🤖 Agent".to_string(), "agent", None),
-                ("🧩 Bots".to_string(), "bots", if local { Some("Disponible avec une clé API".to_string()) } else { None }),
+                (if nouveaux > 0 { format!("🧩 Bots · {nouveaux}") } else { "🧩 Bots".to_string() }, "bots", None),
             ];
             if let Some(m) = segments(ui, &th, &items, &self.reglages.mode_app) {
                 self.reglages.mode_app = m;
@@ -1033,7 +1115,7 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
         ui.add_space(10.0);
         ui.label(RichText::new("CONVERSATIONS").size(11.0).color(th.faible));
         ui.add_space(2.0);
-        let hauteur = (ui.available_height() - 230.0).max(120.0);
+        let hauteur = (ui.available_height() - 330.0).max(100.0);
         egui::ScrollArea::vertical().max_height(hauteur).auto_shrink([false, false]).show(ui, |ui| {
             let mut ouvrir = None;
             let mut supprimer = None;
@@ -1115,19 +1197,42 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
         });
         ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
             ui.add_space(8.0);
-            ui.label(RichText::new("D'autres agents arrivent bientôt.").size(11.5).color(th.faible));
-            for a in agents::AGENTS.iter().rev() {
-                let actif = self.convs.iter().find(|c| c.id == self.actuelle).is_some_and(|c| c.agent == a.id);
-                let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 30.0), egui::Sense::click());
-                ligne_nav_fond(ui, &th, rect, actif && a.disponible, resp.hovered() && a.disponible);
-                let p = ui.painter_at(rect);
-                let col = if a.disponible { th.texte } else { th.faible };
-                p.text(rect.left_center() + egui::vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, a.icone, egui::FontId::proportional(14.0), col);
-                p.text(rect.left_center() + egui::vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, a.nom, egui::FontId::proportional(14.0), col);
-                if !a.disponible {
-                    p.text(rect.right_center() - egui::vec2(10.0, 0.0), egui::Align2::RIGHT_CENTER, "bientôt", egui::FontId::proportional(11.5), th.faible);
+            // Jarvis + les bots : chaque entrée ouvre une conversation avec l'agent
+            let courant = self.convs.iter().find(|c| c.id == self.actuelle).map(|c| c.agent.clone()).unwrap_or_default();
+            let mut entrees: Vec<(String, String, String, String)> = agents::AGENTS.iter().map(|a| (a.id.to_string(), a.icone.to_string(), a.nom.to_string(), a.description.to_string())).collect();
+            for b in &self.bots.bots {
+                entrees.push((agents::agent_bot(&b.id), b.emoji.clone(), b.nom.clone(), b.description.clone()));
+            }
+            let mut ouvrir_agent: Option<String> = None;
+            egui::ScrollArea::vertical().id_salt("agents_liste").max_height(232.0).auto_shrink([false, true]).show(ui, |ui| {
+              ui.with_layout(Layout::top_down(Align::Min), |ui| {
+                for (id, icone, nom, desc) in &entrees {
+                    let actif = *id == courant;
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+                    ligne_nav_fond(ui, &th, rect, actif, resp.hovered());
+                    let p = ui.painter_at(rect);
+                    let col = if actif { th.texte } else { th.secondaire };
+                    p.text(rect.left_center() + egui::vec2(12.0, 0.0), egui::Align2::LEFT_CENTER, icone, egui::FontId::proportional(14.0), col);
+                    p.text(rect.left_center() + egui::vec2(36.0, 0.0), egui::Align2::LEFT_CENTER, nom, egui::FontId::proportional(14.0), col);
+                    if resp.on_hover_text(desc).clicked() {
+                        ouvrir_agent = Some(id.clone());
+                    }
                 }
-                resp.on_hover_text(a.description);
+              });
+            });
+            if let Some(id) = ouvrir_agent {
+                match agents::id_du_bot(&id) {
+                    Some(b) => self.ouvrir_bot(b),
+                    None => {
+                        // Jarvis : une conversation générale vide (ou la dernière)
+                        let existante = self.convs.iter().find(|c| c.agent == "jarvis" && c.messages.is_empty()).map(|c| c.id);
+                        match existante {
+                            Some(c) => self.actuelle = c,
+                            None => self.nouvelle_conversation(),
+                        }
+                        self.vue = Vue::Chat;
+                    }
+                }
             }
             ui.label(RichText::new("AGENTS").size(11.0).color(th.faible));
             ui.separator();
@@ -1412,15 +1517,43 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
         let temps = ctx.input(|i| i.time);
         let mut actions: Vec<Action> = Vec::new();
         let nb = self.convs[i].messages.len();
+        let bot = crate::agents::id_du_bot(&self.convs[i].agent).and_then(|id| self.bots.bots.iter().find(|b| b.id == id)).cloned();
+        let ident = bot.as_ref().map(|b| (b.nom.clone(), b.emoji.clone(), b.couleur));
+        if let Some(b) = &bot {
+            // l'en-tête de la conversation : avatar et nom du bot, ses outils, son modèle
+            let (modele, autonomie) = (if b.fournisseur == "auto" { "modèle automatique".to_string() } else { format!("{} · {}", b.fournisseur, if b.modele.is_empty() { "modèle par défaut" } else { &b.modele }) }, b.autonomie);
+            egui::Frame::new().fill(th.panneau).stroke(Stroke::new(1.0, th.bordure)).corner_radius(th.r(14)).inner_margin(egui::Margin::symmetric(14, 8)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    crate::bots_ui::avatar_bot(ui, &b.emoji, b.couleur, 38.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new(&b.nom).strong().size(17.0));
+                        ui.label(RichText::new(abreger(&b.description, 90)).size(12.0).color(th.faible));
+                    });
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.label(RichText::new(format!("{} {}", autonomie.icone(), autonomie.court())).size(12.0).color(th.accent_txt));
+                        ui.label(RichText::new(format!("🛠 {} outil(s) · {modele}", b.outils.len())).size(12.0).color(th.faible));
+                    });
+                });
+            });
+        }
         egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
             let largeur = ui.available_width().min(th.colonne);
             ui.vertical_centered(|ui| {
                 ui.set_max_width(largeur);
                 ui.add_space(16.0);
                 if nb == 0 {
-                    ecran_accueil(ui, &th, temps, &mut actions);
+                    match &bot {
+                        Some(b) => accueil_bot(ui, &th, b, &mut actions),
+                        None => ecran_accueil(ui, &th, temps, &mut actions),
+                    }
                 }
                 for (idx, m) in self.convs[i].messages.iter().enumerate() {
+                    if m.sous_agent.is_some() {
+                        ui.with_layout(Layout::top_down(Align::Min), |ui| crate::bots_ui::carte_sous_agent(ui, &th, m, &mut self.bots.deplies, largeur));
+                        ui.add_space(10.0);
+                        continue;
+                    }
                     let alpha = self.anim.get(&m.id).map(|t| (t.elapsed().as_secs_f32() / if th.effets_lumineux { 0.30 } else { 0.18 }).min(1.0)).unwrap_or(1.0);
                     let en_cours = gen_msg == Some(m.id);
                     let dernier = idx + 1 == nb;
@@ -1440,7 +1573,7 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                                 });
                             }
                         } else {
-                            let rect = message(ui, m, &th, en_cours, temps, largeur, &mut self.reflexion_ouverte);
+                            let rect = message(ui, m, &th, en_cours, temps, largeur, &mut self.reflexion_ouverte, ident.as_ref());
                             let survol = ui.rect_contains_pointer(rect);
                             barre_actions(ui, &th, m, idx, survol || dernier, travaille, &mut actions);
                             if m.plan && dernier && !travaille {
@@ -1504,47 +1637,6 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
         } else {
             self.anim.clear();
         }
-    }
-
-    fn galerie_bots(&mut self, ui: &mut egui::Ui) {
-        let th = self.theme;
-        ui.add_space(24.0);
-        ui.vertical_centered(|ui| {
-            ui.set_max_width(th.colonne.max(820.0));
-            ui.with_layout(Layout::top_down(Align::Min), |ui| {
-                ui.label(RichText::new("Bots").size(26.0).strong());
-                ui.label(RichText::new("Des assistants autonomes pour des tâches précises. Exemples non fonctionnels : tout sera branché à l'étape suivante.").color(th.faible));
-                ui.add_space(14.0);
-                let exemples = [
-                    ("🔔", "Veilleur de prix", "Surveille un produit et te prévient quand le prix baisse."),
-                    ("🌅", "Résumé du matin", "Chaque matin : météo, agenda, tâches et actualités."),
-                    ("💬", "Veilleur Discord", "Lit un salon et résume les messages importants."),
-                ];
-                ui.horizontal_wrapped(|ui| {
-                    for (ic, nom, desc) in exemples {
-                        egui::Frame::new().fill(th.carte).stroke(Stroke::new(1.0, th.bordure)).corner_radius(th.r(16)).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
-                            ui.set_width(250.0);
-                            ui.set_min_height(130.0);
-                            ui.label(RichText::new(ic).size(26.0));
-                            ui.label(RichText::new(nom).strong().size(16.0));
-                            ui.add(egui::Label::new(RichText::new(desc).color(th.faible).size(13.0)).wrap());
-                            ui.add_space(6.0);
-                            ui.add_enabled(false, egui::Button::new("Exemple (bientôt)"));
-                        });
-                    }
-                    let r = egui::Frame::new().stroke(Stroke::new(1.0, th.accent_txt)).corner_radius(th.r(16)).inner_margin(egui::Margin::same(16)).show(ui, |ui| {
-                        ui.set_width(250.0);
-                        ui.set_min_height(130.0);
-                        ui.vertical_centered(|ui| {
-                            ui.add_space(22.0);
-                            ui.label(RichText::new("+").size(32.0).color(th.accent_txt));
-                            ui.label(RichText::new("Créer un bot").strong().color(th.accent_txt));
-                        });
-                    });
-                    r.response.on_hover_text("Bientôt disponible");
-                });
-            });
-        });
     }
 
     fn notifications(&mut self, ctx: &egui::Context) {
@@ -1710,6 +1802,33 @@ pub fn logo_petit(ui: &mut egui::Ui, th: &Theme) {
 }
 
 /// L'écran d'accueil : gros logo animé et 4 cartes de suggestions.
+/// L'accueil d'une conversation avec un bot : avatar, description et ses phrases d'amorce.
+fn accueil_bot(ui: &mut egui::Ui, th: &Theme, b: &crate::bots::Bot, actions: &mut Vec<Action>) {
+    ui.add_space(24.0);
+    ui.vertical_centered(|ui| {
+        crate::bots_ui::avatar_bot(ui, &b.emoji, b.couleur, 84.0);
+        ui.add_space(8.0);
+        ui.label(RichText::new(&b.nom).size(26.0).strong());
+        ui.label(RichText::new(&b.description).color(th.faible).size(14.5));
+        ui.add_space(18.0);
+        let l = ((ui.available_width() - 12.0) / 2.0).min(360.0);
+        let amorces = b.amorces_utiles();
+        for ligne in amorces.chunks(2) {
+            ui.horizontal(|ui| {
+                ui.add_space(((ui.available_width() - 2.0 * l - 10.0) / 2.0).max(0.0));
+                for texte in ligne {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(l, 52.0), egui::Sense::click());
+                    let f = if resp.hovered() { th.carte_survol } else { th.carte };
+                    ui.painter().rect(rect, th.r(14), f, Stroke::new(1.0, if resp.hovered() { th.accent } else { th.bordure }), egui::StrokeKind::Inside);
+                    ui.painter().text(rect.left_center() + egui::vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, abreger(texte, 40), egui::FontId::proportional(14.0), th.texte);
+                    if resp.clicked() {
+                        actions.push(Action::Suggestion(texte.to_string()));
+                    }
+                }
+            });
+        }
+    });
+}
 fn ecran_accueil(ui: &mut egui::Ui, th: &Theme, temps: f64, actions: &mut Vec<Action>) {
     ui.add_space(30.0);
     ui.vertical_centered(|ui| {
@@ -1810,7 +1929,7 @@ pub fn estimer_cout(fournisseur: &str, tokens_in: usize, tokens_out: usize) -> f
 }
 
 /// Un message du fil. Renvoie son rectangle (pour détecter le survol).
-fn message(ui: &mut egui::Ui, m: &Message, th: &Theme, en_cours: bool, temps: f64, largeur: f32, ouverts: &mut HashMap<u64, bool>) -> egui::Rect {
+fn message(ui: &mut egui::Ui, m: &Message, th: &Theme, en_cours: bool, temps: f64, largeur: f32, ouverts: &mut HashMap<u64, bool>, ident: Option<&(String, String, [u8; 3])>) -> egui::Rect {
     let user = m.role == "user";
     if user {
         let g = ui.with_layout(Layout::right_to_left(Align::TOP), |ui| {
@@ -1835,8 +1954,16 @@ fn message(ui: &mut egui::Ui, m: &Message, th: &Theme, en_cours: bool, temps: f6
     // assistant
     let contenu = |ui: &mut egui::Ui, ouverts: &mut HashMap<u64, bool>| {
         ui.horizontal(|ui| {
-            avatar(ui, th, 24.0, temps, en_cours);
-            ui.label(RichText::new("Jarvis").strong().size(14.0));
+            match ident {
+                Some((nom, emoji, couleur)) => {
+                    crate::bots_ui::avatar_bot(ui, emoji, *couleur, 24.0);
+                    ui.label(RichText::new(nom).strong().size(14.0));
+                }
+                None => {
+                    avatar(ui, th, 24.0, temps, en_cours);
+                    ui.label(RichText::new("Jarvis").strong().size(14.0));
+                }
+            }
             if !m.fournisseur.is_empty() {
                 let (txt, col) = if m.secours { ("Secours", th.avert) } else if m.local { ("💻 Local", th.succes) } else { ("☁️ Cloud", th.accent_txt) };
                 egui::Frame::new().fill(col.gamma_multiply(0.16)).corner_radius(th.r(6)).inner_margin(egui::Margin::symmetric(7, 1)).show(ui, |ui| {
@@ -1944,6 +2071,7 @@ impl eframe::App for App {
         }
 
         self.confirmation_libre(ctx);
+        self.fenetre_conseil(ctx);
         self.notifications(ctx);
         reglages_pages::assistant_premier_lancement(self, ctx);
 
@@ -1990,7 +2118,7 @@ impl App {
             .exact_size(250.0)
             .frame(egui::Frame::new().fill(th.panneau).stroke(Stroke::new(1.0, th.bordure)).inner_margin(egui::Margin::symmetric(10, 4)))
             .show(root, |ui| self.colonne_gauche(ui));
-        let mut ouvert = self.reglages.panneau_droit;
+        let mut ouvert = self.reglages.panneau_droit && self.reglages.mode_app != "bots";
         egui::Panel::right("droite")
             .resizable(false)
             .exact_size(300.0)
@@ -2004,7 +2132,7 @@ impl App {
         }
         egui::CentralPanel::default().frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0))).show(root, |ui| {
             if mode == "bots" {
-                self.galerie_bots(ui);
+                self.vue_bots(ui, ctx);
             } else {
                 self.zone_chat(ui, ctx);
             }

@@ -7,9 +7,14 @@ mod agents;
 mod app;
 mod automatisations;
 mod autorisations;
+mod bots;
+mod bots_run;
+mod bots_ui;
 mod cles;
+mod dialogues;
 mod fournisseurs;
 mod markdown;
+mod modeles;
 mod outils;
 mod outils_pc;
 mod pont_jarvis;
@@ -78,6 +83,10 @@ fn main() -> eframe::Result {
         test_cli::outil(&args[2], args.get(3).map(String::as_str).unwrap_or("{}"));
         return Ok(());
     }
+    if args.get(1).map(String::as_str) == Some("--test-bot") && args.len() >= 4 {
+        test_cli::bot(&args[2], &args[3..].join(" "));
+        return Ok(());
+    }
     if args.get(1).map(String::as_str) == Some("--test") {
         test_cli::lancer(&args[2..].join(" "));
         return Ok(());
@@ -100,6 +109,10 @@ fn main() -> eframe::Result {
             let mut a = app::App::new(&cc.egui_ctx);
             if std::env::args().any(|x| x == "--demo-activite") {
                 a.demo_activite(&cc.egui_ctx);
+            }
+            if let Some(i) = std::env::args().position(|x| x == "--demo-bots") {
+                let vue = std::env::args().nth(i + 1).unwrap_or_default();
+                a.demo_bots(&cc.egui_ctx, &vue);
             }
             Ok(Box::new(a))
         }),

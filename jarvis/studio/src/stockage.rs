@@ -56,6 +56,24 @@ pub struct Message {
     pub sources: Vec<SourceWeb>,
     /// Liste d'étapes de l'agent (outil plan_maj).
     pub plan_liste: Vec<EtapePlan>,
+    /// Carte « sous-agent » (délégation « @Chercheur … ») : `contenu` en est le résultat.
+    pub sous_agent: Option<SousAgent>,
+}
+
+/// Une sous-tâche confiée à un bot, affichée dans le fil comme une carte repliable.
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[serde(default)]
+pub struct SousAgent {
+    pub bot_id: String,
+    pub nom: String,
+    pub emoji: String,
+    pub couleur: [u8; 3],
+    pub tache: String,
+    /// « attente », « en_cours », « ok » ou « echec ».
+    pub statut: String,
+    pub duree_s: u32,
+    /// Activité en direct (recherches, pages, outils).
+    pub activite: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]

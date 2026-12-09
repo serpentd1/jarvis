@@ -138,6 +138,36 @@ pub fn lancer(message: &str) {
     }
 }
 
+/// `JarvisStudio.exe --test-bot "<nom>" "<message>"` : un bot (ses instructions, ses outils, son modèle) répond à un message,
+/// sans interface. Toute demande d'accord est refusée automatiquement. Aucune clé n'est jamais affichée.
+pub fn bot(nom: &str, message: &str) {
+    console();
+    let reglages = stockage::charger_reglages();
+    let coffre = cles::Coffre::charger();
+    let bots = crate::bots::charger_bots();
+    let norm = |s: &str| crate::pont_jarvis::sans_accents(&s.to_lowercase());
+    let Some(b) = bots.iter().find(|b| norm(&b.nom) == norm(nom) || b.id == norm(nom)).cloned() else {
+        println!("Bot inconnu : « {nom} ». Bots disponibles : {}", bots.iter().map(|b| b.nom.as_str()).collect::<Vec<_>>().join(", "));
+        return;
+    };
+    println!("=== Jarvis Studio : test du bot {} {} ===", b.emoji, b.nom);
+    println!("Autonomie : {} · outils : {} · fournisseur préféré : {} · réflexion : {}", b.autonomie.libelle(), b.outils.join(", "), b.fournisseur, b.reflexion);
+    println!("Message : {message}");
+    let (tx, _rx) = channel();
+    let ctx = egui::Context::default();
+    let pont = Pont::demarrer(|| {});
+    pont.rafraichir();
+    let c = crate::bots_run::Contexte { reglages, coffre, pont, tx, ctx, mode: ModePermission::Demander };
+    let d = crate::bots_run::Demande { bot: b, messages: vec![("user".into(), message.to_string())], permission: ModePermission::Demander, refus_auto: true, extra: String::new(), sans_outils: false };
+    let s = crate::bots_run::executer(&c, d, Arc::new(AtomicBool::new(false)), &mut |p| {
+        if let crate::bots_run::Progres::Activite(a) = p {
+            println!("  {a}");
+        }
+    });
+    println!("Fournisseur : {} · Modèle : {}{} · {} ms", s.fournisseur, s.modele, if s.secours { " (répondeur de secours, sans IA)" } else { "" }, s.duree_ms);
+    println!("\n=== RÉPONSE DU BOT ===\n{}\n", s.texte.trim());
+}
+
 fn resume_court(s: &str) -> String {
     let s: String = s.replace('\n', " ").chars().take(140).collect();
     s

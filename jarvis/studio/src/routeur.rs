@@ -41,6 +41,8 @@ pub enum Evt {
     Injecte { conv: u64, msg: u64, texte: String },
     /// Résultat de /compact : le résumé de l'ancien historique.
     Resume { conv: u64, texte: String },
+    /// Un fil de bot (sous-agent, flux, conseil, aperçu…).
+    Bot(crate::bots_run::BotEvt),
 }
 
 pub struct Travail {

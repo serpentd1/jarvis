@@ -147,6 +147,9 @@ impl Coffre {
 
     /// La clé et sa provenance (à ne jamais afficher ni journaliser).
     pub fn cle(&self, id: &str) -> Option<(String, Source)> {
+        if std::env::var_os("JARVIS_STUDIO_SANS_CLES").is_some() {
+            return None; // tests et captures : jamais de requête avec une vraie clé
+        }
         if let Some(c) = self.studio.get(id).filter(|c| !c.is_empty()) {
             return Some((c.clone(), Source::Studio));
         }

@@ -207,6 +207,16 @@ impl Registre {
         self.outils.push(o);
     }
 
+    /// Ne garde que les outils dont le nom est dans `noms` (le sous-ensemble autorisé d'un bot).
+    pub fn retenir(&mut self, noms: &[String]) {
+        self.outils.retain(|o| noms.iter().any(|n| n == o.nom()));
+    }
+
+    /// (nom, description, niveau) de chaque outil.
+    pub fn liste(&self) -> Vec<(String, String, Niveau)> {
+        self.outils.iter().map(|o| (o.nom().to_string(), o.description().to_string(), o.niveau())).collect()
+    }
+
     pub fn trouver(&self, nom: &str) -> Option<&dyn Outil> {
         self.outils.iter().find(|o| o.nom() == nom).map(|o| o.as_ref())
     }

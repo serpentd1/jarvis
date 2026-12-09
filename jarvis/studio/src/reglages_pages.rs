@@ -175,7 +175,7 @@ pub fn afficher(app: &mut App, root: &mut egui::Ui, ctx: &egui::Context) {
                 Rubrique::Automatisations => page_automatisations(app, ui, ctx, &th),
                 Rubrique::Utilisation => page_utilisation(app, ui, &th),
                 Rubrique::Configuration => page_configuration(app, ui, &th),
-                Rubrique::Agents => page_agents(ui, &th),
+                Rubrique::Agents => page_agents(app, ui, &th),
                 Rubrique::Seances => page_seances(app, ui, &th),
                 Rubrique::Modeles => page_modeles(app, ui, ctx, &th),
                 Rubrique::IaLocale => page_ia_locale(app, ui, ctx, &th),
@@ -351,7 +351,7 @@ fn page_fournisseurs(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: 
 
 // ---------------------------------------------------------------- Automatisations
 
-fn frequence_form(ui: &mut egui::Ui, f: &mut Frequence) {
+pub(crate) fn frequence_form(ui: &mut egui::Ui, f: &mut Frequence) {
     const JOURS: [&str; 7] = ["dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi"];
     let nom = match f {
         Frequence::Quotidien { .. } => "Tous les jours",
@@ -669,25 +669,56 @@ fn page_configuration(app: &mut App, ui: &mut egui::Ui, th: &Theme) {
 
 // ---------------------------------------------------------------- Agents, séances
 
-fn page_agents(ui: &mut egui::Ui, th: &Theme) {
-    titre_page(ui, th, "Agents", "Les spécialistes de Jarvis.");
-    for a in crate::agents::AGENTS.iter() {
+fn page_agents(app: &mut App, ui: &mut egui::Ui, th: &Theme) {
+    titre_page(ui, th, "Agents", "Jarvis et tes bots : chacun est un spécialiste, ouvert d'un clic dans la barre latérale.");
+    let mut ouvrir: Option<String> = None;
+    let mut modifier: Option<String> = None;
+    carte(ui, th, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("✨").size(22.0));
+            ui.vertical(|ui| {
+                ui.label(RichText::new("Jarvis").strong());
+                ui.label(RichText::new("Assistant général, relié à l'application Jarvis").color(th.faible).size(12.5));
+            });
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.label(RichText::new("actif").color(th.succes));
+            });
+        });
+    });
+    ui.add_space(6.0);
+    for b in &app.bots.bots {
         carte(ui, th, |ui| {
             ui.horizontal(|ui| {
-                ui.label(RichText::new(a.icone).size(22.0));
+                crate::bots_ui::avatar_bot(ui, &b.emoji, b.couleur, 34.0);
                 ui.vertical(|ui| {
-                    ui.label(RichText::new(a.nom).strong());
-                    ui.label(RichText::new(a.description).color(th.faible).size(12.5));
+                    ui.label(RichText::new(&b.nom).strong());
+                    ui.label(RichText::new(format!("{} · {} outil(s) · {}", abreger(&b.description, 70), b.outils.len(), b.autonomie.court())).color(th.faible).size(12.5));
                 });
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    ui.label(RichText::new(if a.disponible { "actif" } else { "bientôt" }).color(if a.disponible { th.succes } else { th.faible }));
+                    if ui.button("✏ Modifier").clicked() {
+                        modifier = Some(b.id.clone());
+                    }
+                    if ui.button("💬 Ouvrir").clicked() {
+                        ouvrir = Some(b.id.clone());
+                    }
+                    ui.label(RichText::new("actif").color(th.succes));
                 });
             });
         });
         ui.add_space(6.0);
     }
+    if let Some(id) = ouvrir {
+        app.ouvrir_bot(&id);
+    }
+    if let Some(id) = modifier {
+        if let Some(b) = app.bot_par_id(&id).cloned() {
+            app.bots.edition = Some(crate::bots_ui::Edition { brouillon: b, onglet: 1, ..Default::default() });
+            app.bots.vue = crate::bots_ui::VueBots::Editeur;
+            app.reglages.mode_app = "bots".into();
+            app.vue = Vue::Chat;
+        }
+    }
 }
-
 fn page_seances(app: &mut App, ui: &mut egui::Ui, th: &Theme) {
     titre_page(ui, th, "Séances", "Tes conversations enregistrées sur cet ordinateur.");
     let mut ouvrir = None;
@@ -729,6 +760,13 @@ fn page_modeles(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: &Them
         }
     });
     ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        if ui.add(egui::Button::new("↻ Actualiser toutes les listes").corner_radius(th.r(10)).min_size(egui::vec2(0.0, 30.0))).on_hover_text("Redemande la liste des modèles à chaque fournisseur configuré (mise en cache ; liste de secours hors ligne)").clicked() {
+            app.actualiser_tous_les_modeles(ctx);
+        }
+        ui.label(RichText::new("Listes récupérées chez chaque fournisseur, mises en cache.").color(th.faible).size(12.5));
+    });
+    ui.add_space(6.0);
     let fs = app.fournisseurs();
     for f in fs {
         let id = f.id().to_string();
@@ -739,7 +777,7 @@ fn page_modeles(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: &Them
                     ui.label(RichText::new("non configuré").color(th.faible).size(12.0));
                 }
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("↻ Charger la liste").clicked() {
+                    if ui.small_button("↻ Actualiser").clicked() {
                         app.lancer_modeles(ctx, &id);
                     }
                 });
@@ -809,7 +847,9 @@ fn page_ia_locale(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: &Th
         ui.label("1. Installe Bonsai (ou tout serveur compatible OpenAI) depuis son site officiel.");
         ui.label("2. Lance-le : il écoute sur http://127.0.0.1:8080/v1.");
         ui.label("3. Reviens ici et clique sur Détecter.");
-        ui.hyperlink_to("Page de téléchargement de Bonsai", "https://github.com/ggml-org/llama.cpp");
+        if ui.link("Page de téléchargement de Bonsai").clicked() {
+            crate::outils_pc::ouvrir_url("https://github.com/ggml-org/llama.cpp");
+        }
         ui.label(RichText::new("Studio ne télécharge rien tout seul.").color(th.faible).size(12.5));
     });
 }
@@ -1032,7 +1072,12 @@ pub fn assistant_premier_lancement(app: &mut App, ctx: &egui::Context) {
                         ui.label(RichText::new("Tu as une clé API ?").size(26.0).strong());
                         ui.add_space(6.0);
                         ui.label(RichText::new("Une clé donne accès aux grands modèles dans le cloud (NVIDIA est proposé en premier, avec des crédits gratuits). Sans clé, Studio reste utilisable avec un modèle local.").color(th.faible).size(14.0));
-                        ui.add_space(22.0);
+                        ui.add_space(6.0);
+                        // les liens passent par l'ouverture ShellExecute maison (pas par le navigateur d'egui)
+                        if ui.link("Obtenir une clé NVIDIA gratuite (build.nvidia.com)").on_hover_text("https://build.nvidia.com").clicked() {
+                            crate::outils_pc::ouvrir_url("https://build.nvidia.com");
+                        }
+                        ui.add_space(16.0);
                         ui.horizontal(|ui| {
                             if bouton_primaire(ui, &th, "Oui, j'en ai une").clicked() {
                                 app.assistant_etape = 1;
@@ -1087,7 +1132,7 @@ pub fn assistant_premier_lancement(app: &mut App, ctx: &egui::Context) {
                     2 => {
                         ui.label(RichText::new("Mode local").size(26.0).strong());
                         ui.add_space(6.0);
-                        ui.label(RichText::new("Fonctions limitées (contexte court, pas de Bots) : « Disponible avec une clé API ». Tu pourras ajouter une clé plus tard dans les réglages.").color(th.faible).size(14.0));
+                        ui.label(RichText::new("Fonctions limitées (contexte court, un seul bot à la fois, flux « Pour toi » 1 fois par heure) : « Disponible avec une clé API ». Tu pourras ajouter une clé plus tard dans les réglages.").color(th.faible).size(14.0));
                         ui.add_space(10.0);
                         for (id, nom) in [("ollama", "Ollama"), ("lmstudio", "LM Studio"), (ID_BONSAI, "Bonsai (local)")] {
                             ui.horizontal(|ui| {

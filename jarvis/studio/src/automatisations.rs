@@ -69,6 +69,8 @@ pub struct Automatisation {
     /// Ajoute à la consigne les conversations du jour (pour « Rêve de mémoire »).
     pub avec_conversations_du_jour: bool,
     pub executions: Vec<Execution>,
+    /// Identifiant du bot relié (planning d'un bot) : le moteur lance alors un tour du flux « Pour toi » au lieu d'un chat.
+    pub bot: String,
 }
 
 impl Default for Automatisation {
@@ -87,6 +89,7 @@ impl Default for Automatisation {
             dernier_ms: 0,
             avec_conversations_du_jour: false,
             executions: Vec::new(),
+            bot: String::new(),
         }
     }
 }

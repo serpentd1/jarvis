@@ -56,7 +56,7 @@ pub fn catalogue() -> Vec<Def> {
     let mut v = vec![
         Def {
             mis_en_avant: true,
-            ..def("nvidia", "NVIDIA", "build.nvidia.com : crédits gratuits, gros modèles", "https://integrate.api.nvidia.com/v1", OpenAi, false, "nvidia/nemotron-3.5-lightning-30b-a3b")
+            ..def("nvidia", "NVIDIA", "build.nvidia.com : crédits gratuits, gros modèles", "https://integrate.api.nvidia.com/v1", OpenAi, false, "meta/llama-3.3-70b-instruct")
         },
         def("anthropic", "Anthropic", "Claude", "https://api.anthropic.com/v1", Anthropic, false, ""),
         def("openai", "OpenAI", "GPT", "https://api.openai.com/v1", OpenAi, false, "gpt-4o-mini"),
@@ -207,7 +207,12 @@ pub fn construire(r: &Reglages, coffre: &Coffre) -> Vec<Box<dyn Fournisseur>> {
         }
         let cle = coffre.cle(d.id).map(|(c, _)| c).unwrap_or_default();
         let modele = if d.id == ID_PERSO { r.perso.modele.clone() } else { r.modeles.get(d.id).cloned().unwrap_or_default() };
-        let modele = if modele.trim().is_empty() { d.modele_defaut.to_string() } else { modele };
+        // pas de choix de l'utilisateur : un modèle choisi parmi ceux réellement listés (cache), sinon le défaut statique
+        let modele = if !modele.trim().is_empty() {
+            modele
+        } else {
+            (if d.local { None } else { crate::modeles::en_cache(d.id) }).and_then(|l| crate::modeles::choisir_defaut(d.id, &l, d.modele_defaut)).unwrap_or_else(|| d.modele_defaut.to_string())
+        };
         let base = Base {
             id: d.id.to_string(),
             nom,
@@ -258,33 +263,30 @@ impl Base {
         }
     }
 
-    fn lire_modeles(&self, anthropic: bool) -> Result<Vec<String>, String> {
+    /// Demande la liste au fournisseur (format selon `modeles::format_pour`), garde les modèles de chat et la met en cache JSON.
+    /// L'échec est renvoyé tel quel (il sert au test de connexion) ; l'interface affiche alors `modeles::liste_ou_secours`.
+    fn lire_modeles(&self, _anthropic: bool) -> Result<Vec<String>, String> {
+        let l = self.lire_modeles_reseau()?;
+        crate::modeles::enregistrer_cache(&self.id, &l);
+        Ok(l)
+    }
+
+    fn lire_modeles_reseau(&self) -> Result<Vec<String>, String> {
+        use crate::modeles::{self, Format};
         if self.url.is_empty() {
             return Err("adresse non renseignée".into());
         }
-        let url = if self.url_modeles.is_empty() { format!("{}/models", self.url) } else { self.url_modeles.clone() };
+        let format = modeles::format_pour(&self.id);
+        let url = modeles::url_liste(&self.id, &self.url, &self.url_modeles);
         let mut req = self.agent(15).get(&url);
-        if anthropic {
-            req = req.set("x-api-key", &self.cle).set("anthropic-version", "2023-06-01");
-        } else if !self.cle.is_empty() {
-            req = req.set("Authorization", &format!("Bearer {}", self.cle));
+        match format {
+            Format::Anthropic => req = req.set("x-api-key", &self.cle).set("anthropic-version", "2023-06-01"),
+            Format::Gemini => req = req.set("x-goog-api-key", &self.cle),
+            _ if !self.cle.is_empty() => req = req.set("Authorization", &format!("Bearer {}", self.cle)),
+            _ => {}
         }
         let v: Value = req.call().map_err(erreur_http).and_then(|r| r.into_json().map_err(|e| e.to_string()))?;
-        let liste = v.get("data").or_else(|| v.get("models")).unwrap_or(&v);
-        let mut ids: Vec<String> = liste
-            .as_array()
-            .map(|a| {
-                a.iter()
-                    .filter_map(|m| m.get("id").or_else(|| m.get("name")).and_then(|x| x.as_str()))
-                    .map(|s| s.trim_start_matches("models/").to_string())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if !anthropic {
-            ids.sort();
-        }
-        ids.dedup();
-        Ok(ids)
+        Ok(modeles::filtrer_chat(&modeles::analyser(format, &v)))
     }
 }
 
