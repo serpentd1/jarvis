@@ -113,7 +113,7 @@ pub fn lancer(t: Travail) {
 /// Renvoie vrai si la réponse a été coupée par l'utilisateur.
 fn executer(t: &Travail) -> bool {
     let question = t.messages.last().map(|m| m.1.clone()).unwrap_or_default();
-    let complet = t.fournisseurs.iter().any(|f| !f.local() && f.a_une_cle()) && t.provenance != "local";
+    let complet = (t.fournisseurs.iter().any(|f| !f.local() && f.a_une_cle()) && t.provenance != "local") || crate::catalogue_local::local_complet();
     let mut messages = t.messages.clone();
     if !complet && messages.len() > CONTEXTE_LOCAL && !t.compacter {
         let n = messages.len() - CONTEXTE_LOCAL;

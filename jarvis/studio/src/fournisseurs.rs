@@ -33,6 +33,8 @@ pub struct Def {
     /// Adresse de la liste des modèles, si elle diffère de « {url}/models ».
     pub url_modeles: &'static str,
     pub mis_en_avant: bool,
+    /// Service fermé par son éditeur : masqué, jamais utilisé.
+    pub retire: bool,
 }
 
 const fn def(
@@ -44,7 +46,7 @@ const fn def(
     local: bool,
     modele_defaut: &'static str,
 ) -> Def {
-    Def { id, nom, description, url, protocole, local, cle_requise: !local, modele_defaut, url_modeles: "", mis_en_avant: false }
+    Def { id, nom, description, url, protocole, local, cle_requise: !local, modele_defaut, url_modeles: "", mis_en_avant: false, retire: false }
 }
 
 pub const ID_PERSO: &str = "perso";
@@ -63,11 +65,15 @@ pub fn catalogue() -> Vec<Def> {
         def("gemini", "Google Gemini", "Gemini (gratuit avec limites)", "https://generativelanguage.googleapis.com/v1beta/openai", OpenAi, false, "gemini-2.0-flash"),
         def("groq", "Groq", "Très rapide, offre gratuite", "https://api.groq.com/openai/v1", OpenAi, false, "llama-3.3-70b-versatile"),
         def("mistral", "Mistral", "Mistral AI", "https://api.mistral.ai/v1", OpenAi, false, "mistral-small-latest"),
-        def("deepseek", "DeepSeek", "DeepSeek", "https://api.deepseek.com/v1", OpenAi, false, "deepseek-chat"),
+        Def {
+            url_modeles: "https://api.deepseek.com/models",
+            ..def("deepseek", "DeepSeek", "DeepSeek", "https://api.deepseek.com/v1", OpenAi, false, "deepseek-chat")
+        },
         def("openrouter", "OpenRouter", "Des centaines de modèles, une seule clé", "https://openrouter.ai/api/v1", OpenAi, false, "openrouter/auto"),
         Def {
             url_modeles: "https://models.github.ai/catalog/models",
-            ..def("github", "GitHub Models", "Jeton GitHub (PAT)", "https://models.github.ai/inference", OpenAi, false, "openai/gpt-4.1-mini")
+            retire: true,
+            ..def("github", "GitHub Models", "Retiré par GitHub (juillet 2026)", "https://models.github.ai/inference", OpenAi, false, "openai/gpt-4.1-mini")
         },
         def(ID_PERSO, "Compatible OpenAI personnalisé", "Bifrost, Cloud Router, ou toute passerelle (URL + clé + modèle)", "", OpenAi, false, ""),
         def("ollama", "Ollama", "Modèles sur ce PC", "http://127.0.0.1:11434/v1", OpenAi, true, ""),
@@ -162,6 +168,8 @@ pub trait Fournisseur: Send + Sync {
     /// Le serveur répond-il ? (rapide : sert au choix automatique)
     fn joignable(&self) -> bool;
     fn modeles(&self) -> Result<Vec<String>, String>;
+    /// La liste COMPLÈTE avec les métadonnées de l'API (navigateur de modèles). NVIDIA : essaie sans clé si la clé est refusée.
+    fn modeles_riches(&self) -> Result<Vec<crate::navmodeles::InfoModele>, String>;
     /// Envoie la conversation et appelle `sortie` à chaque morceau. Doit s'arrêter si `stop` passe à vrai.
     fn discuter(&self, req: &Requete, stop: &AtomicBool, sortie: &mut dyn FnMut(Flux)) -> Result<(), ErreurIa>;
     /// Le service sait-il appeler des outils nativement ? (faux pour les modèles locaux : protocole texte)
@@ -194,6 +202,9 @@ pub fn fenetre_contexte(modele: &str, local: bool) -> u32 {
 pub fn construire(r: &Reglages, coffre: &Coffre) -> Vec<Box<dyn Fournisseur>> {
     let mut out: Vec<Box<dyn Fournisseur>> = Vec::new();
     for d in catalogue() {
+        if d.retire {
+            continue;
+        }
         let mut url = r.urls.get(d.id).cloned().unwrap_or_default();
         if url.trim().is_empty() {
             url = d.url.to_string();
@@ -211,7 +222,7 @@ pub fn construire(r: &Reglages, coffre: &Coffre) -> Vec<Box<dyn Fournisseur>> {
         let modele = if !modele.trim().is_empty() {
             modele
         } else {
-            (if d.local { None } else { crate::modeles::en_cache(d.id) }).and_then(|l| crate::modeles::choisir_defaut(d.id, &l, d.modele_defaut)).unwrap_or_else(|| d.modele_defaut.to_string())
+            (if d.local { None } else { crate::navmodeles::meilleur_en_cache(d.id).or_else(|| crate::modeles::en_cache(d.id).and_then(|l| crate::modeles::choisir_defaut(d.id, &l, d.modele_defaut))) }).unwrap_or_else(|| d.modele_defaut.to_string())
         };
         let base = Base {
             id: d.id.to_string(),
@@ -269,6 +280,55 @@ impl Base {
         let l = self.lire_modeles_reseau()?;
         crate::modeles::enregistrer_cache(&self.id, &l);
         Ok(l)
+    }
+
+    fn json_liste(&self, url: &str, avec_cle: bool) -> Result<Value, (u16, String)> {
+        use crate::modeles::Format;
+        let mut req = self.agent(20).get(url);
+        let cle = if avec_cle { self.cle.as_str() } else { "" };
+        match crate::modeles::format_pour(&self.id) {
+            Format::Anthropic => req = req.set("x-api-key", cle).set("anthropic-version", "2023-06-01"),
+            Format::Gemini => req = req.set("x-goog-api-key", cle),
+            _ if !cle.is_empty() => req = req.set("Authorization", &format!("Bearer {cle}")),
+            _ => {}
+        }
+        match req.call() {
+            Ok(r) => r.into_json::<Value>().map_err(|e| (0, e.to_string())),
+            Err(ureq::Error::Status(c, r)) => Err((c, erreur_http(ureq::Error::Status(c, r)))),
+            Err(e) => Err((0, erreur_http(e))),
+        }
+    }
+
+    /// La liste riche (avec pagination Anthropic), mise en cache JSON. NVIDIA : si la clé est refusée (401/403) ou absente, la liste publique est tentée sans clé.
+    fn lire_riche(&self) -> Result<Vec<crate::navmodeles::InfoModele>, String> {
+        use crate::modeles::{self, Format};
+        if self.url.is_empty() {
+            return Err("adresse non renseignée".into());
+        }
+        let format = modeles::format_pour(&self.id);
+        let base = modeles::url_liste(&self.id, &self.url, &self.url_modeles);
+        let mut suivant = base.clone();
+        let mut tout = Vec::new();
+        for _ in 0..8 {
+            let v = match self.json_liste(&suivant, true) {
+                Ok(v) => v,
+                Err((c, _)) if (c == 401 || c == 403) && self.id == "nvidia" && !self.cle.is_empty() => self.json_liste(&suivant, false).map_err(|e| e.1)?,
+                Err(e) => return Err(e.1),
+            };
+            tout.extend(crate::navmodeles::analyser_riche(&self.id, format, &v));
+            let dernier = v.get("last_id").and_then(|x| x.as_str());
+            if format == Format::Anthropic && v.get("has_more").and_then(|x| x.as_bool()) == Some(true) && dernier.is_some() {
+                suivant = format!("{base}&after_id={}", dernier.unwrap_or_default());
+            } else {
+                break;
+            }
+        }
+        tout.sort_by(|a, b| a.id.cmp(&b.id));
+        tout.dedup_by(|a, b| a.id == b.id);
+        crate::navmodeles::enregistrer_cache(&self.id, &tout);
+        let ids: Vec<String> = tout.iter().filter(|m| m.chat).map(|m| m.id.clone()).collect();
+        crate::modeles::enregistrer_cache(&self.id, &ids);
+        Ok(tout)
     }
 
     fn lire_modeles_reseau(&self) -> Result<Vec<String>, String> {
@@ -470,6 +530,9 @@ impl Fournisseur for OpenAiCompat {
     }
     fn modeles(&self) -> Result<Vec<String>, String> {
         self.0.lire_modeles(false)
+    }
+    fn modeles_riches(&self) -> Result<Vec<crate::navmodeles::InfoModele>, String> {
+        self.0.lire_riche()
     }
 
     fn gere_outils(&self) -> bool {
@@ -736,6 +799,9 @@ impl Fournisseur for AnthropicApi {
     }
     fn modeles(&self) -> Result<Vec<String>, String> {
         self.0.lire_modeles(true)
+    }
+    fn modeles_riches(&self) -> Result<Vec<crate::navmodeles::InfoModele>, String> {
+        self.0.lire_riche()
     }
 
     fn gere_outils(&self) -> bool {

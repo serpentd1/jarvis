@@ -203,3 +203,56 @@ pub fn outil(nom: &str, args: &str) {
         Err(e) => println!("--- ÉCHEC --- {e}"),
     }
 }
+/// `--diagnostic-pc` : le matériel, le niveau, le meilleur choix et la liste ✅ / ⚠️ / ❌ (aucun téléchargement).
+pub fn diagnostic_pc() {
+    use crate::catalogue_local::{self as cat, Machine, Verdict};
+    console();
+    let m = crate::materiel::detecter();
+    let go = |mo: u64| format!("{:.1} Go", mo as f64 / 1024.0);
+    println!("CPU : {} ({} coeurs, {} threads)", m.cpu, m.coeurs, m.threads);
+    println!("RAM : {} total, {} libre", go(m.ram_totale_mo), go(m.ram_libre_mo));
+    for g in &m.gpus {
+        println!("GPU : {} - VRAM {}{}", g.nom, go(g.vram_mo), g.libre_mo.map(|l| format!(" ({} libre)", go(l))).unwrap_or_default());
+    }
+    println!("Disque {} : {} libre", m.disque_nom, go(m.disque_libre_mo));
+    for (n, s) in [("Ollama", &m.ollama), ("LM Studio", &m.lmstudio)] {
+        println!("{n} : installe={} lance={} modeles={:?}", s.installe, s.lance, s.modeles);
+    }
+    let machine = Machine::de(&m);
+    println!("Niveau : {}", m.niveau().libelle());
+    let cl = cat::classer(&machine, &m.installes());
+    match cat::meilleur_choix(&cl) {
+        Some(b) => println!("Meilleur choix : {} (~{:.0} tokens/s estimes)", b.entree.nom, b.toks),
+        None => println!("Meilleur choix : aucun (cle NVIDIA conseillee)"),
+    }
+    for (v, signe) in [(Verdict::Agent, "OK agent"), (Verdict::Discuter, "Discuter"), (Verdict::TropGros, "Trop gros")] {
+        let l: Vec<&str> = cl.iter().filter(|e| e.verdict == v).map(|e| e.entree.nom.as_str()).collect();
+        println!("[{signe}] {}", l.join(", "));
+    }
+    let d = cat::evaluer_deblocage(m.niveau(), &m.installes(), &crate::materiel::charger_vitesses(), cat::catalogue());
+    println!("Local complet : {}", if d.actif { "debloque".to_string() } else { format!("verrouille ({})", d.manques.join(" ")) });
+}
+
+/// `--modeles <fournisseur>` : le nombre de modèles et les 15 premiers (une seule requête de LISTE, jamais de chat, jamais de clé affichée).
+pub fn modeles(id: &str) {
+    console();
+    let reglages = stockage::charger_reglages();
+    let coffre = cles::Coffre::charger();
+    let fs = fournisseurs::construire(&reglages, &coffre);
+    let Some(f) = fs.iter().find(|f| f.id() == id) else {
+        println!("Fournisseur inconnu : {id}");
+        return;
+    };
+    println!("{} (cle {})", f.nom(), if f.a_une_cle() { "presente" } else { "absente : liste publique tentee" });
+    match f.modeles_riches() {
+        Ok(l) => {
+            println!("{} modeles ({} de chat)", l.len(), l.iter().filter(|m| m.chat).count());
+            for m in l.iter().take(15) {
+                println!("- {} [{}]", m.id, m.editeur);
+            }
+            let r = crate::navmodeles::recommandes(id, &l);
+            println!("Recommandes : {:?}", r.iter().map(|i| l[*i].id.as_str()).collect::<Vec<_>>());
+        }
+        Err(e) => println!("Echec : {e}"),
+    }
+}

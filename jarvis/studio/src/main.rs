@@ -10,10 +10,16 @@ mod autorisations;
 mod bots;
 mod bots_run;
 mod bots_ui;
+mod catalogue_local;
 mod cles;
 mod dialogues;
 mod fournisseurs;
 mod markdown;
+mod materiel;
+mod materiel_ui;
+mod navmodeles;
+mod navmodeles_ui;
+mod ollama;
 mod modeles;
 mod outils;
 mod outils_pc;
@@ -26,6 +32,7 @@ mod stockage;
 mod test_cli;
 mod theme_jarvis;
 mod themes;
+mod tuto_nvidia;
 mod web;
 
 use eframe::egui;
@@ -81,6 +88,14 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("--outil") && args.len() >= 3 {
         test_cli::outil(&args[2], args.get(3).map(String::as_str).unwrap_or("{}"));
+        return Ok(());
+    }
+    if args.get(1).map(String::as_str) == Some("--diagnostic-pc") {
+        test_cli::diagnostic_pc();
+        return Ok(());
+    }
+    if args.get(1).map(String::as_str) == Some("--modeles") {
+        test_cli::modeles(args.get(2).map(String::as_str).unwrap_or(""));
         return Ok(());
     }
     if args.get(1).map(String::as_str) == Some("--test-bot") && args.len() >= 4 {

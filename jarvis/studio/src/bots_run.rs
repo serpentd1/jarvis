@@ -63,7 +63,7 @@ impl Contexte {
 }
 
 pub fn est_complet(r: &Reglages, c: &Coffre) -> bool {
-    r.provenance != "local" && fournisseurs::construire(r, c).iter().any(|f| !f.local() && f.a_une_cle())
+    (r.provenance != "local" && fournisseurs::construire(r, c).iter().any(|f| !f.local() && f.a_une_cle())) || crate::catalogue_local::local_complet()
 }
 
 static COMPTEUR: AtomicU64 = AtomicU64::new(0);

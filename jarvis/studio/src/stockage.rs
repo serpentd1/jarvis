@@ -164,6 +164,8 @@ pub struct Reglages {
     pub derniere_conversation: u64,
     /// Nombre maximal d'étapes (appels d'outils) par tour de l'agent.
     pub max_etapes: usize,
+    /// Modèles favoris, « fournisseur|modèle ».
+    pub favoris: Vec<String>,
 }
 
 pub const PROMPT_DEFAUT: &str = "Tu es Jarvis, un assistant personnel intelligent, chaleureux et précis. \
@@ -193,6 +195,7 @@ impl Default for Reglages {
             toujours: Vec::new(),
             derniere_conversation: 0,
             max_etapes: 25,
+            favoris: Vec::new(),
         }
     }
 }

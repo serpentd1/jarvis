@@ -1,0 +1,62 @@
+{
+  "version": "2026-12",
+  "note": "Classement « Recommandé pour l'agent » : motifs cherchés dans l'identifiant, appliqués seulement aux modèles réellement listés par l'API. Plus le score est haut, plus le modèle est préféré. « sauf » écarte les variantes.",
+  "seuil": 50,
+  "max_par_fournisseur": 6,
+  "regles": [
+    {"fournisseur": "nvidia", "motif": "nemotron-3-ultra", "score": 100},
+    {"fournisseur": "nvidia", "motif": "nemotron-3.5-super", "score": 95},
+    {"fournisseur": "nvidia", "motif": "mistral-large-4", "score": 90},
+    {"fournisseur": "nvidia", "motif": "kimi-k3", "score": 85},
+    {"fournisseur": "nvidia", "motif": "glm-5", "score": 80},
+    {"fournisseur": "nvidia", "motif": "nemotron-3.5-bolt", "score": 60},
+
+    {"fournisseur": "anthropic", "motif": "opus", "score": 98},
+    {"fournisseur": "anthropic", "motif": "sonnet", "score": 95},
+    {"fournisseur": "anthropic", "motif": "haiku", "score": 70},
+
+    {"fournisseur": "openai", "motif": "gpt-5", "score": 97, "sauf": ["nano", "chat", "audio", "realtime", "image", "codex-mini"]},
+    {"fournisseur": "openai", "motif": "gpt-4.1", "score": 80, "sauf": ["nano", "audio", "realtime", "image"]},
+    {"fournisseur": "openai", "motif": "o3", "score": 85, "sauf": ["mini"]},
+
+    {"fournisseur": "gemini", "motif": "pro", "score": 95, "sauf": ["image", "tts", "audio", "live"]},
+    {"fournisseur": "gemini", "motif": "flash", "score": 80, "sauf": ["image", "tts", "audio", "live", "lite"]},
+
+    {"fournisseur": "deepseek", "motif": "v4-pro", "score": 96},
+    {"fournisseur": "deepseek", "motif": "reasoner", "score": 85},
+    {"fournisseur": "deepseek", "motif": "flash", "score": 75},
+    {"fournisseur": "deepseek", "motif": "chat", "score": 70},
+
+    {"fournisseur": "mistral", "motif": "mistral-large", "score": 95},
+    {"fournisseur": "mistral", "motif": "devstral", "score": 85},
+    {"fournisseur": "mistral", "motif": "mistral-medium", "score": 80},
+    {"fournisseur": "mistral", "motif": "mistral-small", "score": 65},
+
+    {"fournisseur": "groq", "motif": "gpt-oss-120b", "score": 95},
+    {"fournisseur": "groq", "motif": "llama-3.3-70b", "score": 85},
+    {"fournisseur": "groq", "motif": "kimi", "score": 80},
+    {"fournisseur": "groq", "motif": "qwen3", "score": 75},
+
+    {"fournisseur": "openrouter", "motif": "claude-opus", "score": 98, "sauf": [":free"]},
+    {"fournisseur": "openrouter", "motif": "claude-sonnet", "score": 96, "sauf": [":free"]},
+    {"fournisseur": "openrouter", "motif": "gpt-5", "score": 95, "sauf": ["mini", "nano", "chat", "image"]},
+    {"fournisseur": "openrouter", "motif": "gemini-3", "score": 94, "sauf": ["image", "flash"]},
+    {"fournisseur": "openrouter", "motif": "gemini-2.5-pro", "score": 90},
+    {"fournisseur": "openrouter", "motif": "deepseek-v4", "score": 88},
+    {"fournisseur": "openrouter", "motif": "kimi-k", "score": 85},
+    {"fournisseur": "openrouter", "motif": "glm-", "score": 80},
+    {"fournisseur": "openrouter", "motif": "qwen3", "score": 75, "sauf": ["vl", "embed"]},
+
+    {"fournisseur": "ollama", "motif": "gpt-oss:120b", "score": 99},
+    {"fournisseur": "ollama", "motif": "qwen3.6", "score": 96},
+    {"fournisseur": "ollama", "motif": "qwen3.5:27b", "score": 94},
+    {"fournisseur": "ollama", "motif": "gpt-oss:20b", "score": 92},
+    {"fournisseur": "ollama", "motif": "qwen3.5:9b", "score": 85},
+    {"fournisseur": "ollama", "motif": "qwen3.5:4b", "score": 70},
+
+    {"fournisseur": "lmstudio", "motif": "gpt-oss", "score": 95},
+    {"fournisseur": "lmstudio", "motif": "qwen3.6", "score": 94},
+    {"fournisseur": "lmstudio", "motif": "qwen3.5", "score": 90},
+    {"fournisseur": "lmstudio", "motif": "gemma-4", "score": 70}
+  ]
+}

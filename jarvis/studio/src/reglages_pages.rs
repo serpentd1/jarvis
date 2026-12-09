@@ -73,7 +73,7 @@ pub struct EtatReglages {
 
 // ---------------------------------------------------------------- éléments communs
 
-fn titre_page(ui: &mut egui::Ui, th: &Theme, titre: &str, sous: &str) {
+pub(crate) fn titre_page(ui: &mut egui::Ui, th: &Theme, titre: &str, sous: &str) {
     ui.add_space(18.0);
     let t = RichText::new(titre).size(28.0).strong();
     ui.label(if th.serif { t.family(egui::FontFamily::Name("serif".into())) } else { t });
@@ -81,7 +81,7 @@ fn titre_page(ui: &mut egui::Ui, th: &Theme, titre: &str, sous: &str) {
     ui.add_space(14.0);
 }
 
-fn carte<R>(ui: &mut egui::Ui, th: &Theme, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
+pub(crate) fn carte<R>(ui: &mut egui::Ui, th: &Theme, f: impl FnOnce(&mut egui::Ui) -> R) -> R {
     egui::Frame::new()
         .fill(th.carte)
         .stroke(Stroke::new(1.0, th.bordure))
@@ -95,7 +95,7 @@ fn carte<R>(ui: &mut egui::Ui, th: &Theme, f: impl FnOnce(&mut egui::Ui) -> R) -
         .inner
 }
 
-fn bouton_primaire(ui: &mut egui::Ui, th: &Theme, t: &str) -> egui::Response {
+pub(crate) fn bouton_primaire(ui: &mut egui::Ui, th: &Theme, t: &str) -> egui::Response {
     ui.add(egui::Button::new(RichText::new(t).strong().color(th.texte_sur_accent)).fill(th.accent).corner_radius(th.r(10)).min_size(egui::vec2(0.0, 32.0)))
 }
 
@@ -239,6 +239,14 @@ fn page_fournisseurs(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: 
     let defs = fournisseurs::catalogue();
     let mut a_sauver = false;
     for d in defs {
+        if d.retire {
+            carte(ui, th, |ui| {
+                ui.label(RichText::new(d.nom).strong().size(16.0).color(th.faible));
+                ui.label(RichText::new("Retiré par GitHub (juillet 2026)").color(th.avert));
+            });
+            ui.add_space(8.0);
+            continue;
+        }
         let source = app.coffre.cle(d.id).map(|(_, s)| s);
         let masque = app.coffre.cle(d.id).map(|(c, _)| cles::masquer(&c));
         let test = app.tests.lock().ok().and_then(|t| t.get(d.id).cloned());
@@ -266,6 +274,9 @@ fn page_fournisseurs(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: 
                 });
             });
             ui.label(RichText::new(d.description).color(th.faible).size(12.5));
+            if d.id == "nvidia" && ui.button("Obtenir une clé NVIDIA gratuite (tutoriel)").clicked() {
+                app.tuto.ouvrir(None);
+            }
             if d.local || d.id == fournisseurs::ID_PERSO {
                 let url = app.reglages.urls.entry(d.id.to_string()).or_insert_with(|| d.url.to_string());
                 ui.horizontal(|ui| {
@@ -767,51 +778,22 @@ fn page_modeles(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: &Them
         ui.label(RichText::new("Listes récupérées chez chaque fournisseur, mises en cache.").color(th.faible).size(12.5));
     });
     ui.add_space(6.0);
-    let fs = app.fournisseurs();
-    for f in fs {
-        let id = f.id().to_string();
-        carte(ui, th, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(f.nom()).strong());
-                if !f.configure() {
-                    ui.label(RichText::new("non configuré").color(th.faible).size(12.0));
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.small_button("↻ Actualiser").clicked() {
-                        app.lancer_modeles(ctx, &id);
-                    }
-                });
-            });
-            let liste = app.modeles.lock().ok().and_then(|m| m.get(&id).cloned()).unwrap_or_default();
-            let defaut = f.modele_defaut();
-            let mut choisi: Option<String> = None;
-            egui::ComboBox::from_id_salt(("mod", &id)).selected_text(if defaut.is_empty() { "(par défaut)".into() } else { defaut.clone() }).width(380.0).show_ui(ui, |ui| {
-                for m in &liste {
-                    if ui.selectable_label(*m == defaut, m).clicked() {
-                        choisi = Some(m.clone());
-                    }
-                }
-                if liste.is_empty() {
-                    ui.label(RichText::new("Charge la liste avec le bouton ci-dessus").weak());
-                }
-            });
-            if let Some(m) = choisi {
-                if id == fournisseurs::ID_PERSO {
-                    app.reglages.perso.modele = m;
-                } else {
-                    app.reglages.modeles.insert(id.clone(), m);
-                }
-                app.sauver_reglages();
-            }
-        });
-        ui.add_space(6.0);
-    }
+    crate::navmodeles_ui::page(app, ui, ctx, th);
 }
 
 // ---------------------------------------------------------------- IA locale
 
 fn page_ia_locale(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: &Theme) {
-    titre_page(ui, th, "IA locale", "Fais tourner l'IA sur ton ordinateur : gratuit et privé, avec des fonctions limitées.");
+    titre_page(ui, th, "IA locale", "Fais tourner l'IA sur ton ordinateur : gratuit et privé.");
+    crate::materiel_ui::onglets(app, ui, th);
+    match app.pc.onglet.as_str() {
+        "pc" => crate::materiel_ui::page_mon_pc(app, ui, ctx, th),
+        "reco" => crate::materiel_ui::page_recommandes(app, ui, ctx, th),
+        _ => page_ia_serveurs(app, ui, ctx, th),
+    }
+}
+
+fn page_ia_serveurs(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: &Theme) {
     let items = [("☁️ API".to_string(), "api", None), ("💻 Local".to_string(), "local", None), ("✨ Auto".to_string(), "auto", None)];
     carte(ui, th, |ui| {
         ui.label(RichText::new("Provenance des réponses").strong());
@@ -1033,7 +1015,7 @@ pub fn assistant_premier_lancement(app: &mut App, ctx: &egui::Context) {
         return;
     }
     let th = app.theme;
-    let defs: Vec<fournisseurs::Def> = fournisseurs::catalogue().into_iter().filter(|d| d.cle_requise && !d.local).collect();
+    let defs: Vec<fournisseurs::Def> = fournisseurs::catalogue().into_iter().filter(|d| d.cle_requise && !d.local && !d.retire).collect();
     let mut fin = false;
     let ecran = ctx.content_rect();
     // fond assombri : bloque aussi les clics sur l'application derrière la carte
@@ -1044,7 +1026,8 @@ pub fn assistant_premier_lancement(app: &mut App, ctx: &egui::Context) {
     let etape_affichee = match app.assistant_etape {
         0 => 1,
         1 | 2 => 2,
-        _ => 3,
+        5 => 3,
+        _ => 4,
     };
     egui::Area::new(egui::Id::new("assistant_carte")).order(egui::Order::Foreground).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
         egui::Frame::new()
@@ -1057,12 +1040,12 @@ pub fn assistant_premier_lancement(app: &mut App, ctx: &egui::Context) {
                 ui.set_width(520.0_f32.min(ecran.width() - 120.0).max(320.0));
                 // indicateur d'étape : points + « 1/3 »
                 ui.horizontal(|ui| {
-                    for k in 1..=3 {
+                    for k in 1..=4 {
                         let (r, _) = ui.allocate_exact_size(egui::vec2(if k == etape_affichee { 26.0 } else { 9.0 }, 9.0), egui::Sense::hover());
                         ui.painter().rect_filled(r, 4.5, if k <= etape_affichee { th.accent } else { th.bordure });
                     }
                     ui.add_space(6.0);
-                    ui.label(RichText::new(format!("{etape_affichee}/3")).size(13.0).color(th.faible));
+                    ui.label(RichText::new(format!("{etape_affichee}/4")).size(13.0).color(th.faible));
                 });
                 ui.add_space(18.0);
                 ui.label(RichText::new("Bienvenue dans Jarvis Studio").size(14.0).color(th.accent_txt).strong());
@@ -1122,7 +1105,8 @@ pub fn assistant_premier_lancement(app: &mut App, ctx: &egui::Context) {
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
                             if bouton_primaire(ui, &th, "Continuer").clicked() {
-                                app.assistant_etape = 3;
+                                app.assistant_etape = 5;
+                                app.pc_scanner(ctx);
                             }
                             if ui.button("Retour").clicked() {
                                 app.assistant_etape = 0;
@@ -1151,7 +1135,8 @@ pub fn assistant_premier_lancement(app: &mut App, ctx: &egui::Context) {
                         ui.add_space(18.0);
                         ui.horizontal(|ui| {
                             if bouton_primaire(ui, &th, "Continuer").clicked() {
-                                app.assistant_etape = 3;
+                                app.assistant_etape = 5;
+                                app.pc_scanner(ctx);
                             }
                             if ui.button("Redétecter").clicked() {
                                 for id in ["ollama", "lmstudio", ID_BONSAI] {
@@ -1163,6 +1148,31 @@ pub fn assistant_premier_lancement(app: &mut App, ctx: &egui::Context) {
                             }
                         });
                     }
+                    5 => {
+                        ui.label(RichText::new("Vérification de ton PC").size(26.0).strong());
+                        ui.add_space(8.0);
+                        match app.pc_materiel() {
+                            None => {
+                                crate::materiel_ui::animation_scan(ui, &th, ctx.input(|i| i.time));
+                            }
+                            Some(m) => {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new("Niveau :").size(15.0));
+                                    ui.label(RichText::new(m.niveau().libelle()).strong().size(18.0).color(crate::materiel_ui::couleur_niveau(m.niveau())));
+                                });
+                                ui.label(RichText::new(format!("{} · {} Go de RAM · {} Go de VRAM", m.cpu, m.ram_go(), m.vram_go())).color(th.faible).size(13.0));
+                                let cl = crate::catalogue_local::classer(&crate::catalogue_local::Machine::de(&m), &m.installes());
+                                match crate::catalogue_local::meilleur_choix(&cl) {
+                                    Some(b) => ui.label(format!("Meilleur modèle local pour toi : {}", b.entree.nom)),
+                                    None => ui.label("Aucun modèle local ne convient vraiment : une clé NVIDIA gratuite est le plus simple."),
+                                };
+                                ui.add_space(14.0);
+                                if bouton_primaire(ui, &th, "Continuer").clicked() {
+                                    app.assistant_etape = 3;
+                                }
+                            }
+                        }
+                    }
                     _ => {
                         ui.label(RichText::new("Tout est prêt").size(26.0).strong());
                         ui.add_space(6.0);
@@ -1170,6 +1180,11 @@ pub fn assistant_premier_lancement(app: &mut App, ctx: &egui::Context) {
                         ui.add_space(22.0);
                         if bouton_primaire(ui, &th, "Commencer").clicked() {
                             fin = true;
+                            let cle_ok = app.fournisseurs().iter().any(|f| !f.local() && f.a_une_cle());
+                            let local_ok = app.pc_materiel().is_some_and(|m| crate::catalogue_local::classer(&crate::catalogue_local::Machine::de(&m), &m.installes()).iter().any(|e| e.verdict == crate::catalogue_local::Verdict::Agent && e.installe.is_some()));
+                            if !cle_ok && !local_ok {
+                                app.tuto.ouvrir(None);
+                            }
                         }
                     }
                 }

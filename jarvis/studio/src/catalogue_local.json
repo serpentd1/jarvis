@@ -1,0 +1,31 @@
+{
+  "version": "2026-12",
+  "note": "Catalogue des modèles locaux recommandés (tags Ollama vérifiés par recherche web en décembre 2026). Les tailles marquées « approximative » sont à confirmer. Les modèles géants (Nemotron 3 Ultra, Kimi, GLM…) sont cloud seulement : jamais ici.",
+  "modeles": [
+    {"nom": "Qwen 3.5 4B", "tag": "qwen3.5:4b", "taille_go": 3.4, "vram_min_go": 4, "ram_min_go": 8, "niveau": "Modeste", "outils": true, "agent": 3, "francais": "bonne (réputation)", "meilleur": true, "remarque": "Le meilleur choix d'un PC modeste : petit, appelle les outils."},
+    {"nom": "Qwen 3.5 2B", "tag": "qwen3.5:2b", "taille_go": 2.7, "vram_min_go": 3, "ram_min_go": 6, "niveau": "Modeste", "outils": true, "agent": 2, "francais": "bonne (réputation)", "remarque": "Très léger, pour discuter vite. Taille approximative."},
+    {"nom": "Phi-4 mini (3,8B)", "tag": "phi4-mini", "taille_go": 2.5, "vram_min_go": 4, "ram_min_go": 8, "niveau": "Modeste", "outils": true, "agent": 2, "francais": "non mesurée", "remarque": "Petit modèle de Microsoft avec outils. Taille approximative."},
+    {"nom": "Granite 4.1 3B", "tag": "granite4.1:3b", "taille_go": 2.1, "vram_min_go": 3, "ram_min_go": 8, "niveau": "Modeste", "outils": true, "agent": 2, "francais": "non mesurée", "remarque": "Modèle d'IBM pour l'entreprise, avec outils. Taille approximative."},
+
+    {"nom": "Qwen 3.5 9B", "tag": "qwen3.5:9b", "taille_go": 6.6, "vram_min_go": 8, "ram_min_go": 16, "niveau": "Correct", "outils": true, "agent": 4, "francais": "bonne (réputation)", "meilleur": true, "remarque": "Le meilleur choix d'un PC correct : agent crédible sur 8 Go de VRAM."},
+    {"nom": "Gemma 4 E4B", "tag": "gemma4:e4b", "taille_go": 6.6, "vram_min_go": 8, "ram_min_go": 16, "niveau": "Correct", "outils": true, "agent": 3, "francais": "non mesurée", "remarque": "6,6 à 9,5 Go selon la quantification."},
+    {"nom": "Granite 4.1 8B", "tag": "granite4.1:8b", "taille_go": 5.0, "vram_min_go": 6, "ram_min_go": 16, "niveau": "Correct", "outils": true, "agent": 3, "francais": "non mesurée", "remarque": "Taille approximative."},
+
+    {"nom": "gpt-oss 20B", "tag": "gpt-oss:20b", "taille_go": 14.0, "actif_go": 3.0, "vram_min_go": 12, "ram_min_go": 24, "niveau": "Puissant", "outils": true, "agent": 4, "francais": "non mesurée", "meilleur": true, "remarque": "MoE (peu de paramètres actifs, donc rapide). Tient entièrement à partir de 16 Go de VRAM ; sur 12 Go une partie passe en RAM."},
+    {"nom": "Gemma 4 12B", "tag": "gemma4:12b", "taille_go": 8.0, "vram_min_go": 10, "ram_min_go": 16, "niveau": "Puissant", "outils": true, "agent": 3, "francais": "non mesurée", "remarque": "Contexte 256K."},
+    {"nom": "Mistral Small 3.2 (24B)", "tag": "mistral-small3.2", "taille_go": 15.0, "vram_min_go": 16, "ram_min_go": 32, "niveau": "Puissant", "outils": true, "agent": 4, "francais": "bonne (réputation)", "grand_agent": true, "remarque": "Outils et vision. Demande 16 Go de VRAM ou plus."},
+
+    {"nom": "Qwen 3.6 27B", "tag": "qwen3.6:27b", "taille_go": 19.0, "vram_min_go": 24, "ram_min_go": 32, "niveau": "Ultra", "outils": true, "agent": 5, "francais": "bonne (réputation)", "grand_agent": true, "meilleur": true, "remarque": "Classement non confirmé. 18 à 20 Go."},
+    {"nom": "Qwen 3.5 27B", "tag": "qwen3.5:27b", "taille_go": 18.0, "vram_min_go": 24, "ram_min_go": 32, "niveau": "Ultra", "outils": true, "agent": 5, "francais": "bonne (réputation)", "grand_agent": true, "remarque": "17 à 20 Go."},
+    {"nom": "Qwen 3.5 35B", "tag": "qwen3.5:35b", "taille_go": 23.0, "vram_min_go": 24, "ram_min_go": 48, "niveau": "Ultra", "outils": true, "agent": 4, "francais": "bonne (réputation)", "grand_agent": true, "remarque": "Taille approximative."},
+    {"nom": "Gemma 4 26B", "tag": "gemma4:26b", "taille_go": 17.0, "vram_min_go": 24, "ram_min_go": 32, "niveau": "Ultra", "outils": true, "agent": 3, "francais": "non mesurée", "remarque": "Taille approximative."},
+    {"nom": "Gemma 4 31B", "tag": "gemma4:31b", "taille_go": 20.0, "vram_min_go": 24, "ram_min_go": 32, "niveau": "Ultra", "outils": true, "agent": 4, "francais": "non mesurée", "grand_agent": true, "remarque": "Taille approximative."},
+
+    {"nom": "gpt-oss 120B", "tag": "gpt-oss:120b", "taille_go": 65.0, "actif_go": 4.0, "vram_min_go": 48, "ram_min_go": 80, "niveau": "Ultra", "outils": true, "agent": 5, "francais": "non mesurée", "grand_agent": true, "meilleur": true, "remarque": "Le grand modèle ouvert d'OpenAI (MoE). Pour les très gros PC."},
+    {"nom": "Qwen 3.5 122B", "tag": "qwen3.5:122b", "taille_go": 81.0, "vram_min_go": 48, "ram_min_go": 96, "niveau": "Ultra", "outils": true, "agent": 5, "francais": "bonne (réputation)", "grand_agent": true, "remarque": "Environ 81 Go."},
+    {"nom": "Llama 3.3 70B", "tag": "llama3.3:70b", "taille_go": 43.0, "vram_min_go": 48, "ram_min_go": 64, "niveau": "Ultra", "outils": true, "agent": 4, "francais": "non mesurée", "grand_agent": true, "remarque": "Outils, environ 43 Go."},
+
+    {"nom": "Bonsai 8B (1 bit)", "tag": "hf.co/prism-ml/Bonsai-8B-gguf:Q1_0", "via": "bonsai", "taille_go": 1.16, "vram_min_go": 2, "ram_min_go": 8, "niveau": "Modeste", "outils": false, "agent": 1, "francais": "non mesurée", "experimental": true, "remarque": "Expérimental, juste pour discuter, pas pour l'agent. Demande le fork llama.cpp de PrismML ; fonctionnement sous Windows non garanti."},
+    {"nom": "Bonsai 27B (1 bit)", "tag": "", "via": "lmstudio", "lmstudio_nom": "lmstudio-community/Bonsai-27B-GGUF", "taille_go": 0.0, "vram_min_go": 6, "ram_min_go": 16, "niveau": "Correct", "outils": false, "agent": 1, "francais": "non mesurée", "experimental": true, "remarque": "Non compatible Ollama pour l'instant (erreur d'architecture). Via LM Studio : lmstudio-community/Bonsai-27B-GGUF. Taille inconnue."}
+  ]
+}

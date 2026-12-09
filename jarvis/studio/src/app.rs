@@ -120,6 +120,9 @@ pub struct App {
     pub compactage: bool,
     /// Le mode Bots : bots, flux « Pour toi », journal des décisions, éditeur, conseil.
     pub bots: crate::bots_ui::EtatBots,
+    pub nav: crate::navmodeles_ui::EtatNav,
+    pub pc: crate::materiel_ui::EtatPc,
+    pub tuto: crate::tuto_nvidia::EtatTuto,
 }
 
 impl App {
@@ -147,6 +150,9 @@ impl App {
         let modeles: Modeles = Default::default();
         if let Ok(mut m) = modeles.lock() {
             for d in fournisseurs::catalogue() {
+                if d.retire {
+                    continue;
+                }
                 let l = crate::modeles::liste_ou_secours(d.id);
                 if !l.is_empty() {
                     m.insert(d.id.to_string(), l);
@@ -198,8 +204,17 @@ impl App {
             assistant_etape: 0,
             compactage: false,
             bots: Default::default(),
+            nav: Default::default(),
+            pc: Default::default(),
+            tuto: Default::default(),
         };
         app.initialiser_bots();
+        app.pc_scanner(ctx);
+        // captures d'écran : JARVIS_STUDIO_CAPTURE=pc | modeles
+        if let Ok(c) = std::env::var("JARVIS_STUDIO_CAPTURE") {
+            app.vue = Vue::Reglages;
+            app.etat_reglages.rubrique = if c == "modeles" { reglages_pages::Rubrique::Modeles } else { reglages_pages::Rubrique::IaLocale };
+        }
         app
     }
 
@@ -698,7 +713,12 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
     fn traiter_evenements(&mut self, ctx: &egui::Context) {
         while let Ok(e) = self.rx.try_recv() {
             match e {
-                Evt::Journal { conv, texte } => self.journal(conv, texte),
+                Evt::Journal { conv, texte } => {
+                    if let Some(c) = crate::tuto_nvidia::code_refus(&texte) {
+                        self.tuto.erreur_nvidia(c);
+                    }
+                    self.journal(conv, texte)
+                }
                 Evt::Choix { conv, msg, fournisseur, modele, local, secours } => {
                     if let Some(m) = self.message_mut(conv, msg) {
                         m.fournisseur = fournisseur;
@@ -1043,62 +1063,11 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
 
     /// Le sélecteur « Auto / fournisseur » et le modèle.
     fn selecteur_modele(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
-        let fs = self.fournisseurs();
-        if self.reglages.mode != "auto" {
-            let id = self.reglages.mode.clone();
-            let defaut = fs.iter().find(|f| f.id() == id).map(|f| f.modele_defaut()).unwrap_or_default();
-            if ui.small_button("↻").on_hover_text("Actualiser la liste des modèles").clicked() {
-                self.lancer_modeles(ctx, &id);
-            }
-            let liste = self.modeles.lock().ok().and_then(|m| m.get(&id).cloned()).unwrap_or_default();
-            let courant = if defaut.is_empty() { "modèle automatique".to_string() } else { defaut.clone() };
-            let mut choisi: Option<String> = None;
-            egui::ComboBox::from_id_salt("combo_modele").selected_text(courant).width(190.0).show_ui(ui, |ui| {
-                if ui.selectable_label(false, "(modèle par défaut)").clicked() {
-                    choisi = Some(String::new());
-                }
-                for m in &liste {
-                    if ui.selectable_label(*m == defaut, m).clicked() {
-                        choisi = Some(m.clone());
-                    }
-                }
-                if liste.is_empty() {
-                    ui.label(RichText::new("Clique sur ↻ pour charger la liste").weak());
-                }
-            });
-            if let Some(m) = choisi {
-                if id == fournisseurs::ID_PERSO {
-                    self.reglages.perso.modele = m;
-                } else {
-                    self.reglages.modeles.insert(id, m);
-                }
-                self.sauver_reglages();
-            }
-        }
-        let texte = if self.reglages.mode == "auto" {
-            "Auto (meilleur disponible)".to_string()
-        } else {
-            fs.iter().find(|f| f.id() == self.reglages.mode).map(|f| f.nom().to_string()).unwrap_or_else(|| self.reglages.mode.clone())
-        };
-        let mut nouveau: Option<String> = None;
-        egui::ComboBox::from_id_salt("combo_fournisseur").selected_text(texte).width(180.0).show_ui(ui, |ui| {
-            if ui.selectable_label(self.reglages.mode == "auto", "Auto (meilleur disponible)").clicked() {
-                nouveau = Some("auto".into());
-            }
-            for f in &fs {
-                let etoile = if f.id() == "nvidia" { "★ " } else { "" };
-                let etat = if f.configure() { "" } else { "  (non configuré)" };
-                if ui.selectable_label(self.reglages.mode == f.id(), format!("{etoile}{}{etat}", f.nom())).clicked() {
-                    nouveau = Some(f.id().to_string());
-                }
-            }
-        });
-        if let Some(n) = nouveau {
-            self.reglages.mode = n.clone();
-            if n != "auto" {
-                self.lancer_modeles(ctx, &n);
-            }
-            self.sauver_reglages();
+        let _ = ctx;
+        let th = self.theme;
+        crate::navmodeles_ui::bouton_en_tete(self, ui, &th);
+        if crate::catalogue_local::local_complet() {
+            ui.label(RichText::new("🔓 Local complet").size(12.0).color(th.succes));
         }
     }
 
@@ -1267,7 +1236,7 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
         let Some(i) = self.index_conv(self.actuelle) else { return };
         let (utilises, fenetre) = self.jauge();
         let fs = self.fournisseurs();
-        let complet = fs.iter().any(|f| !f.local() && f.a_une_cle()) && self.reglages.provenance != "local";
+        let complet = (fs.iter().any(|f| !f.local() && f.a_une_cle()) && self.reglages.provenance != "local") || crate::catalogue_local::local_complet();
         let refl = self.reflexion_choisie().libelle();
         let jarvis = if self.pont.connecte() { "connecté" } else { "déconnecté" };
         {
@@ -2073,6 +2042,10 @@ impl eframe::App for App {
         self.confirmation_libre(ctx);
         self.fenetre_conseil(ctx);
         self.notifications(ctx);
+        self.pc_maj_deblocage();
+        crate::navmodeles_ui::fenetre_selecteur(self, ctx);
+        crate::materiel_ui::fenetre_confirmation(self, ctx);
+        crate::tuto_nvidia::fenetre(self, ctx);
         reglages_pages::assistant_premier_lancement(self, ctx);
 
         // MODE LIBRE : bordure rouge tout autour de la fenêtre
