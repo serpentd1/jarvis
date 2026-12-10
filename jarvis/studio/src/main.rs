@@ -35,6 +35,8 @@ mod theme_jarvis;
 mod themes;
 mod tuto_nvidia;
 mod web;
+#[cfg(test)]
+mod tests_ui;
 
 use eframe::egui;
 

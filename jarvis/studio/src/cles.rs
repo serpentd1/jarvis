@@ -131,7 +131,7 @@ impl Coffre {
         let f = Fichier { cles: self.studio.clone() };
         if let Some(b) = serde_json::to_vec(&f).ok().and_then(|j| dpapi(&j, true)) {
             let _ = std::fs::create_dir_all(crate::stockage::dossier());
-            let _ = std::fs::write(chemin(), b);
+            let _ = crate::stockage::ecrire_atomique(&chemin(), b);
         }
     }
 

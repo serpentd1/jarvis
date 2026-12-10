@@ -345,7 +345,7 @@ fn chemin_bot(id: &str) -> PathBuf {
 
 pub fn enregistrer_bot(b: &Bot) {
     if let Ok(t) = serde_json::to_string_pretty(b) {
-        let _ = std::fs::write(chemin_bot(&b.id), t);
+        let _ = crate::stockage::ecrire_atomique(&chemin_bot(&b.id), t);
     }
 }
 
@@ -385,7 +385,7 @@ pub fn charger_bots() -> Vec<Bot> {
 
 pub fn exporter(b: &Bot, chemin: &Path) -> Result<(), String> {
     let t = serde_json::to_string_pretty(b).map_err(|e| e.to_string())?;
-    std::fs::write(chemin, t).map_err(|e| format!("écriture impossible : {e}"))
+    crate::stockage::ecrire_atomique(chemin, t).map_err(|e| format!("écriture impossible : {e}"))
 }
 
 /// Importe un bot .json. `existants` : les identifiants déjà pris (un nouvel identifiant est alors créé).
@@ -573,7 +573,7 @@ pub fn enregistrer_pref(bot: &str, titre: &str, oui: bool) {
         p.drain(..n);
     }
     if let Ok(t) = serde_json::to_string_pretty(&p) {
-        let _ = std::fs::write(chemin_prefs(bot), t);
+        let _ = crate::stockage::ecrire_atomique(&chemin_prefs(bot), t);
     }
 }
 

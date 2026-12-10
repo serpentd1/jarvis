@@ -31,7 +31,7 @@ pub enum Rubrique {
     APropos,
 }
 
-const GROUPES: [(&str, &[(Rubrique, &str, &str)]); 4] = [
+pub(crate) const GROUPES: [(&str, &[(Rubrique, &str, &str)]); 4] = [
     (
         "CONNEXION",
         &[

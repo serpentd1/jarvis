@@ -54,7 +54,7 @@ impl ModePermission {
             ModePermission::Demander => "Demander",
             ModePermission::AccepterModifs => "Modifs auto",
             ModePermission::Plan => "Plan",
-            ModePermission::ToutAutoriser => "MODE LIBRE",
+            ModePermission::ToutAutoriser => "Tout autoriser",
         }
     }
     pub fn id(self) -> &'static str {

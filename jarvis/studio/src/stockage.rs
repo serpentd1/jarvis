@@ -279,3 +279,32 @@ pub fn charger_json<T: for<'a> Deserialize<'a>>(nom: &str) -> Option<T> {
 pub fn enregistrer_json<T: Serialize>(nom: &str, v: &T) {
     ecrire(nom, v);
 }
+
+/// Écriture atomique : on écrit dans « fichier.tmp » puis on renomme, pour ne jamais laisser un fichier tronqué
+/// (arrêt brutal, deux écritures simultanées).
+pub fn ecrire_atomique(chemin: &std::path::Path, contenu: impl AsRef<[u8]>) -> std::io::Result<()> {
+    let mut tmp = chemin.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, contenu)?;
+    std::fs::rename(&tmp, chemin).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
+}
+
+#[cfg(test)]
+mod tests_ecriture {
+    use super::*;
+
+    #[test]
+    fn ecriture_atomique_remplace_sans_laisser_de_tmp() {
+        let d = std::env::temp_dir().join(format!("studio-atomique-{}", maintenant_ms()));
+        std::fs::create_dir_all(&d).unwrap();
+        let f = d.join("a.json");
+        ecrire_atomique(&f, "un").unwrap();
+        ecrire_atomique(&f, "deux").unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "deux");
+        assert!(!d.join("a.json.tmp").exists());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+}

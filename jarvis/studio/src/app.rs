@@ -108,7 +108,7 @@ pub struct App {
     edition: Option<(u64, String)>,
     reflexion_ouverte: HashMap<u64, bool>,
     pub activite: Vec<Ligne>,
-    onglet_droit: u8,
+    pub onglet_droit: u8,
     pub autos: Vec<Automatisation>,
     auto_en_cours: Option<(u64, u64, u64, Instant)>, // (auto, conv, msg, début)
     derniere_verif_auto: Instant,
@@ -1032,12 +1032,6 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
             } else {
                 r.on_hover_text(format!("{} Reconnexion automatique toutes les 5 s.", etat.raison));
             }
-            if self.autor.tout_autoriser {
-                ui.add_space(6.0);
-                egui::Frame::new().fill(th.libre_fond).corner_radius(th.r(8)).inner_margin(egui::Margin::symmetric(10, 3)).show(ui, |ui| {
-                    ui.label(RichText::new("MODE LIBRE").color(th.libre_texte).strong());
-                });
-            }
             // les 3 modes
             ui.add_space(14.0);
             let nouveaux = self.nouveautes_bots();
@@ -1113,7 +1107,8 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                 }
                 let actif = self.actuelle == id;
                 let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 32.0), egui::Sense::click());
-                let survol = resp.hovered();
+                // le curseur sur ✏/🗑 (posés par-dessus) ne doit pas faire perdre le survol de la ligne : sinon ils clignotent
+                let survol = ui.rect_contains_pointer(rect);
                 ligne_nav_fond(ui, &th, rect, actif, survol);
                 let p = ui.painter_at(rect);
                 p.text(
@@ -1458,8 +1453,8 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
         .response
         .on_hover_text("Niveau de réflexion (Auto = selon la question)");
         let mode = self.autor.mode();
-        let couleur = if mode == ModePermission::ToutAutoriser { th.danger } else { th.texte };
-        ui.menu_button(RichText::new(format!("🛡 {}", mode.court())).size(12.5).color(couleur), |ui| {
+        let icone = if mode == ModePermission::ToutAutoriser { "🔓" } else { "🛡" };
+        ui.menu_button(RichText::new(format!("{icone} {}", mode.court())).size(12.5).color(th.texte), |ui| {
             ui.label(RichText::new("Autorisations (Maj+Tab)").color(th.faible).size(12.0));
             for m in autorisations::MODES {
                 if ui.selectable_label(m == mode, m.libelle()).clicked() {
@@ -1554,7 +1549,9 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                             }
                         } else {
                             let rect = message(ui, m, &th, en_cours, temps, largeur, &mut self.reflexion_ouverte, ident.as_ref());
-                            let survol = ui.rect_contains_pointer(rect);
+                            // la zone de survol inclut la barre d'actions (sous le message), sinon elle disparaît quand on va la cliquer
+                            let zone = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.max.y + 30.0));
+                            let survol = ui.rect_contains_pointer(zone);
                             barre_actions(ui, &th, m, idx, survol || dernier, travaille, &mut actions);
                             if m.plan && dernier && !travaille {
                                 ui.horizontal(|ui| {
@@ -1862,7 +1859,9 @@ fn ecran_accueil(ui: &mut egui::Ui, th: &Theme, temps: f64, actions: &mut Vec<Ac
 /// Une ligne de petits boutons sous le message : copier, réessayer, modifier, tokens au survol.
 fn barre_actions(ui: &mut egui::Ui, th: &Theme, m: &Message, idx: usize, visible: bool, travaille: bool, actions: &mut Vec<Action>) {
     let user = m.role == "user";
-    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 22.0), if user { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.0), if user { Layout::right_to_left(Align::Center) } else { Layout::left_to_right(Align::Center) }, |ui| {
+        // hauteur réservée même quand la barre est cachée : sinon la mise en page bouge au survol et la barre clignote
+        ui.set_height(30.0);
         if !visible || m.contenu.is_empty() {
             return;
         }
@@ -2057,12 +2056,6 @@ impl eframe::App for App {
         crate::materiel_ui::fenetre_confirmation(self, ctx);
         crate::tuto_nvidia::fenetre(self, ctx);
         reglages_pages::assistant_premier_lancement(self, ctx);
-
-        // MODE LIBRE : bordure rouge tout autour de la fenêtre
-        if self.autor.tout_autoriser {
-            let r = ctx.content_rect();
-            ctx.layer_painter(egui::LayerId::new(egui::Order::Foreground, egui::Id::new("bordure_libre"))).rect_stroke(r.shrink(1.5), 0.0, Stroke::new(3.0, th.libre_fond), egui::StrokeKind::Inside);
-        }
 
         if self.autor.toujours.len() != toujours_avant {
             self.sauver_reglages();
