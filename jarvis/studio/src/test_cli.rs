@@ -79,6 +79,7 @@ pub fn lancer(message: &str) {
         ctx,
         stop,
         tampon_resume: Mutex::new(String::new()),
+        pyr: None,
     });
 
     let mut reponse = String::new();

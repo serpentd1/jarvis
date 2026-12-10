@@ -29,6 +29,7 @@ mod modeles;
 mod outils;
 mod outils_pc;
 mod presse;
+mod pyramide;
 mod pont_jarvis;
 mod reflexion;
 mod reglages_pages;
@@ -166,6 +167,9 @@ fn main() -> eframe::Result {
             }
             if std::env::args().any(|x| x == "--demo-activite") {
                 a.demo_activite(&cc.egui_ctx);
+            }
+            if std::env::args().any(|x| x == "--demo-pyramide") {
+                a.demo_pyramide();
             }
             if let Some(i) = std::env::args().position(|x| x == "--demo-bots") {
                 let vue = std::env::args().nth(i + 1).unwrap_or_default();

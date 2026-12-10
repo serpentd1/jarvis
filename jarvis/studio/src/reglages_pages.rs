@@ -718,6 +718,30 @@ fn page_agents(app: &mut App, ui: &mut egui::Ui, th: &Theme) {
         });
         ui.add_space(6.0);
     }
+    carte(ui, th, |ui| {
+        ui.label(RichText::new("🧩 Sous-agents").strong());
+        ui.label(RichText::new("Un agent confie des tâches à des sous-agents (outil deleguer), qui peuvent en lancer d'autres. Arrêter le principal arrête toute la pyramide.").color(th.faible).size(12.5));
+        ui.add_space(4.0);
+        let mut change = ui.checkbox(&mut app.reglages.sous_agents, "Activer les sous-agents").changed();
+        let r = &mut app.reglages;
+        let lignes: [(&str, &mut usize, std::ops::RangeInclusive<usize>); 5] = [
+            ("Profondeur maximale", &mut r.sa_profondeur, 1..=5),
+            ("Sous-agents par demande (total)", &mut r.sa_total, 1..=100),
+            ("En parallèle avec une API", &mut r.sa_parallele_api, 1..=8),
+            ("En parallèle avec un modèle local", &mut r.sa_parallele_local, 1..=8),
+            ("Étapes maximum par sous-agent", &mut r.sa_etapes, 1..=50),
+        ];
+        for (nom, v, plage) in lignes {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(nom);
+                change |= ui.add(egui::DragValue::new(v).range(plage)).changed();
+            });
+        }
+        if change {
+            app.sauver_reglages();
+        }
+    });
+    ui.add_space(6.0);
     if let Some(id) = ouvrir {
         app.ouvrir_bot(&id);
     }

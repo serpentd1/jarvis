@@ -43,6 +43,8 @@ pub enum Evt {
     Resume { conv: u64, texte: String },
     /// Un fil de bot (sous-agent, flux, conseil, aperçu…).
     Bot(crate::bots_run::BotEvt),
+    /// Un sous-agent de la pyramide (outil `deleguer`).
+    Noeud { conv: u64, msg: u64, ev: crate::pyramide::EvNoeud },
 }
 
 pub struct Travail {
@@ -74,6 +76,8 @@ pub struct Travail {
     pub ctx: eframe::egui::Context,
     pub stop: Arc<AtomicBool>,
     pub tampon_resume: Mutex<String>,
+    /// Place dans la pyramide de sous-agents (None : délégation indisponible).
+    pub pyr: Option<std::sync::Arc<crate::pyramide::CtxNoeud>>,
 }
 
 impl Travail {
@@ -93,12 +97,13 @@ impl Travail {
             self.envoyer(Evt::Morceau { conv: self.conv, msg: self.msg, texte: t.to_string() });
         }
     }
-    fn agent(&self) -> bool {
+    pub(crate) fn agent(&self) -> bool {
         self.mode_app == "agent" && !self.compacter
     }
 }
 
-pub fn lancer(t: Travail) {
+pub fn lancer(mut t: Travail) {
+    crate::pyramide::equiper(&mut t);
     let _ = std::thread::Builder::new().name("travail-ia".into()).spawn(move || {
         // si le travail panique, l'interface reçoit quand même l'événement de fin (sinon elle resterait sur « en cours »)
         let interrompu = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| executer(&t))) {
@@ -118,7 +123,7 @@ pub fn lancer(t: Travail) {
 }
 
 /// Renvoie vrai si la réponse a été coupée par l'utilisateur.
-fn executer(t: &Travail) -> bool {
+pub(crate) fn executer(t: &Travail) -> bool {
     let question = t.messages.last().map(|m| m.1.clone()).unwrap_or_default();
     let complet = (t.fournisseurs.iter().any(|f| !f.local() && f.a_une_cle()) && t.provenance != "local") || crate::catalogue_local::local_complet();
     let mut messages = t.messages.clone();
@@ -269,7 +274,25 @@ puis propose un plan numéroté, clair et court, et termine par : « Valides-tu 
         if !t.compacter {
             t.envoyer(Evt::Choix { conv: t.conv, msg: t.msg, fournisseur: f.nom().to_string(), modele: modele.clone(), local: f.local(), secours: false });
         }
-        match essayer(t, f.as_ref(), &modele, &systeme, &messages, niveau) {
+        // sous-agent : limite de débit (429) = on attend puis on réessaie, avec un délai qui double
+        let mut tentative = 0u32;
+        let res = loop {
+            let r = essayer(t, f.as_ref(), &modele, &systeme, &messages, niveau);
+            match &r {
+                Err((e, false)) if t.pyr.as_ref().is_some_and(|p| p.niveau > 0) && limite_debit(e) && tentative < 4 && !t.stop.load(Ordering::Relaxed) => {
+                    let base = t.pyr.as_ref().map(|p| p.pyr.lim.attente_ms).unwrap_or(2000);
+                    let attente = base.saturating_mul(1 << tentative);
+                    tentative += 1;
+                    t.journal(format!("Limite de débit chez {} : attente de {} ms avant l'essai {}.", f.nom(), attente, tentative + 1));
+                    let fin = Instant::now() + Duration::from_millis(attente);
+                    while Instant::now() < fin && !t.stop.load(Ordering::Relaxed) {
+                        std::thread::sleep(Duration::from_millis(20.min(attente.max(1))));
+                    }
+                }
+                _ => break r,
+            }
+        };
+        match res {
             Ok(()) => return t.stop.load(Ordering::Relaxed),
             Err((e, deja_ecrit)) => {
                 t.journal(format!("{} a échoué : {e}", f.nom()));
@@ -307,6 +330,12 @@ puis propose un plan numéroté, clair et court, et termine par : « Valides-tu 
         std::thread::sleep(Duration::from_millis(8));
     }
     false
+}
+
+/// Le message d'erreur d'un fournisseur parle-t-il d'une limite de débit (429) ?
+fn limite_debit(e: &str) -> bool {
+    let m = e.to_lowercase();
+    m.contains("429") || m.contains("rate limit") || m.contains("rate_limit") || m.contains("too many requests") || m.contains("limite de débit")
 }
 
 fn court(v: &Value) -> String {
@@ -388,7 +417,7 @@ fn essayer(t: &Travail, f: &dyn Fournisseur, modele: &str, systeme: &str, base: 
             Err(e) if e.code == 400 && !e.affiche => {
                 t.journal(format!("{} refuse les appels d'outils natifs ({}) : nouvel essai avec le protocole texte.", f.nom(), e.message.chars().take(120).collect::<String>()));
             }
-            Err(e) => return Err((e.message, e.affiche)),
+            Err(e) => return Err((if e.code == 429 && !e.message.contains("429") { format!("429 {}", e.message) } else { e.message }, e.affiche)),
         }
     } else if t.agent() {
         t.journal(format!("{} : protocole texte [[outil:…]] (modèle local).", f.nom()));

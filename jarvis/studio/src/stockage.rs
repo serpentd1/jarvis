@@ -58,6 +58,8 @@ pub struct Message {
     pub plan_liste: Vec<EtapePlan>,
     /// Carte « sous-agent » (délégation « @Chercheur … ») : `contenu` en est le résultat.
     pub sous_agent: Option<SousAgent>,
+    /// Pyramide de sous-agents (outil `deleguer`) de cette réponse.
+    pub pyramide: Vec<crate::pyramide::NoeudPyr>,
 }
 
 /// Une sous-tâche confiée à un bot, affichée dans le fil comme une carte repliable.
@@ -169,6 +171,13 @@ pub struct Reglages {
     /// Largeur (px) de la liste des conversations à gauche et du panneau de droite (bordures redimensionnables).
     pub larg_gauche: f32,
     pub larg_droite: f32,
+    /// Sous-agents (outil `deleguer`) : interrupteur, profondeur max (1 à 5), total par demande, parallélisme (API / local), étapes max.
+    pub sous_agents: bool,
+    pub sa_profondeur: usize,
+    pub sa_total: usize,
+    pub sa_parallele_api: usize,
+    pub sa_parallele_local: usize,
+    pub sa_etapes: usize,
 }
 
 pub const PROMPT_DEFAUT: &str = "Tu es Jarvis, un assistant personnel intelligent, chaleureux et précis. \
@@ -201,6 +210,12 @@ impl Default for Reglages {
             favoris: Vec::new(),
             larg_gauche: crate::app::LARG_GAUCHE_DEFAUT,
             larg_droite: crate::app::LARG_DROITE_DEFAUT,
+            sous_agents: true,
+            sa_profondeur: 3,
+            sa_total: 12,
+            sa_parallele_api: 3,
+            sa_parallele_local: 1,
+            sa_etapes: 10,
         }
     }
 }

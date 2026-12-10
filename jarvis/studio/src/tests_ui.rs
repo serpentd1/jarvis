@@ -114,6 +114,19 @@ fn agent_avec_activite_stable() {
 }
 
 #[test]
+fn pyramide_stable_au_survol() {
+    // l'arbre des sous-agents (onglet Activité + bloc du message), avec un nœud déplié
+    balayer(
+        "pyramide",
+        nouveau(|a, ctx| {
+            a.demo_pyramide();
+            let msg = a.convs.iter().flat_map(|c| c.messages.iter()).find(|m| !m.pyramide.is_empty()).map(|m| m.id).unwrap_or(0);
+            ctx.data_mut(|d| d.insert_temp(egui::Id::new(("pyr_ouvert", msg.wrapping_add(1), 1u64)), true));
+        }),
+    );
+}
+
+#[test]
 fn bots_stables() {
     use crate::bots_ui::VueBots;
     for (nom, vue) in [("bots-galerie", VueBots::Galerie), ("bots-flux", VueBots::PourToi), ("bots-journal", VueBots::Journal), ("bots-editeur", VueBots::Editeur)] {

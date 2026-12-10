@@ -577,6 +577,15 @@ impl App {
             }
             None => (self.fournisseurs(), mode),
         };
+        // pyramide de sous-agents (outil `deleguer`) : seulement en mode Agent
+        let pyr = (mode_app == "agent").then(|| {
+            let api = fournisseurs.iter().any(|f| !f.local() && f.a_une_cle()) && self.reglages.provenance != "local";
+            let lim = crate::pyramide::Limites::depuis(&self.reglages, api);
+            let fab = self.fabrique_pyramide(ctx, bot.clone(), systeme.clone());
+            let p = crate::pyramide::Pyr::nouveau(lim, self.reglages.provenance.clone(), fab);
+            let nom = bot.as_ref().map(|b| b.nom.clone()).unwrap_or_else(|| "Jarvis".into());
+            crate::pyramide::CtxNoeud::racine(p, &nom, self.tx.clone(), ctx.clone(), conv_id, id_a, self.autor.mode(), false, self.pont.clone(), stop.clone())
+        });
         routeur::lancer(Travail {
             conv: conv_id,
             msg: id_a,
@@ -600,8 +609,63 @@ impl App {
             ctx: ctx.clone(),
             stop,
             tampon_resume: Mutex::new(String::new()),
+            pyr,
         });
         self.sauver_conversations();
+    }
+
+    /// Comment créer un sous-agent : un agent spécialisé (bot) par son nom, ou « Général » = une copie du parent.
+    fn fabrique_pyramide(&self, ctx: &egui::Context, parent: Option<crate::bots::Bot>, systeme_parent: String) -> crate::pyramide::Fabrique {
+        let c = Mutex::new(self.contexte_bots(ctx));
+        let bots = self.bots.bots.clone();
+        Box::new(move |agent, em, stop, perm| {
+            let c = c.lock().ok()?;
+            let n = agent.trim().to_lowercase();
+            let general = n.is_empty() || n == "général" || n == "general";
+            let bot = if general { parent.clone() } else { bots.iter().find(|b| b.nom.to_lowercase() == n || b.id.to_lowercase() == n).cloned() };
+            match bot {
+                Some(b) => {
+                    let (fournisseurs, mode) = crate::bots_run::fournisseurs_du_bot(&c, &b);
+                    let systeme = b.prompt(&crate::bots::resumer_prefs(&crate::bots::charger_prefs(&b.id)));
+                    let registre = crate::bots_run::registre_du_bot(&c, &b, perm, em, stop);
+                    Some(crate::pyramide::Profil { fournisseurs, mode, systeme, registre })
+                }
+                None if general => {
+                    let cfg = ConfigOutils::construire(&c.reglages, &c.coffre, perm, em, stop);
+                    Some(crate::pyramide::Profil {
+                        fournisseurs: fournisseurs::construire(&c.reglages, &c.coffre),
+                        mode: c.reglages.mode.clone(),
+                        systeme: systeme_parent.clone(),
+                        registre: Registre::standard(&c.pont, cfg),
+                    })
+                }
+                None => None,
+            }
+        })
+    }
+
+    /// `--demo-pyramide` : une fausse pyramide à 3 niveaux (onglet Activité et bloc du message), sans IA.
+    pub fn demo_pyramide(&mut self) {
+        self.reglages.assistant_fait = true;
+        self.onglet_droit = 1;
+        let (id_u, id_a) = (self.id_unique(), self.id_unique());
+        let heure = stockage::heure()[..5].to_string();
+        if let Some(i) = self.index_conv(self.actuelle) {
+            let c = &mut self.convs[i];
+            c.messages.clear();
+            c.messages.push(Message { id: id_u, role: "user".into(), contenu: "Compare trois moteurs de recherche locaux et propose un calendrier d'installation".into(), heure: heure.clone(), ..Default::default() });
+            c.messages.push(Message {
+                id: id_a,
+                role: "assistant".into(),
+                contenu: "(Démonstration sans IA.) J'ai confié la recherche, la lecture de tes notes et le calendrier à des sous-agents ; deux ont fini, un travaille encore et un a échoué sur une limite de débit.".into(),
+                heure,
+                fournisseur: "Démo".into(),
+                modele: "sans IA".into(),
+                local: true,
+                pyramide: crate::pyramide::demo(),
+                ..Default::default()
+            });
+        }
     }
 
     /// Résume l'ancien historique (commande /compact, ou automatique vers 90 % du contexte).
@@ -653,6 +717,7 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
             ctx: ctx.clone(),
             stop,
             tampon_resume: Mutex::new(String::new()),
+            pyr: None,
         });
     }
 
@@ -849,6 +914,12 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                     self.api_accord_demande(uid, &outil_api, &detail_api);
                 }
                 Evt::Bot(b) => self.traiter_bot(ctx, b),
+                Evt::Noeud { conv, msg, ev } => {
+                    if let Some(m) = self.message_mut(conv, msg) {
+                        crate::pyramide::appliquer(&mut m.pyramide, ev);
+                    }
+                    self.sale = true;
+                }
             }
         }
     }
@@ -1239,10 +1310,20 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
         if self.onglet_droit == 1 {
             ui.label(RichText::new("Activité").strong().size(16.0));
             ui.add_space(4.0);
-            if self.activite.is_empty() {
+            let pyramide = self.index_conv(self.actuelle).and_then(|i| self.convs[i].messages.iter().rev().find(|m| !m.pyramide.is_empty()).map(|m| (m.id, m.pyramide.clone())));
+            if self.activite.is_empty() && pyramide.is_none() {
                 ui.label(RichText::new("En attente d'activité. Ici apparaissent, en direct, les recherches web, les pages ouvertes, les extraits lus et les outils appelés par l'agent.").color(th.faible).size(13.0));
             }
             egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink([false, false]).show(ui, |ui| {
+                if let Some((id, noeuds)) = &pyramide {
+                    egui::Frame::new().fill(th.carte).stroke(Stroke::new(1.0, th.bordure)).corner_radius(th.r(10)).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        ui.label(RichText::new("🧩 Pyramide d'agents").strong().size(13.0));
+                        ui.add_space(4.0);
+                        crate::pyramide::arbre(ui, noeuds, &th, id.wrapping_add(1));
+                    });
+                    ui.add_space(6.0);
+                }
                 for l in &self.activite {
                     ligne_activite(ui, l, &th);
                     ui.add_space(4.0);
@@ -2049,6 +2130,7 @@ fn message(ui: &mut egui::Ui, m: &Message, th: &Theme, en_cours: bool, temps: f6
             liste_plan(ui, &m.plan_liste, th);
             ui.add_space(6.0);
         }
+        crate::pyramide::bloc_message(ui, &m.pyramide, th, m.id);
         bloc_web(ui, m, th);
         // le bloc « 💭 Réflexion »
         if !m.reflexion.is_empty() {

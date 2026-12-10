@@ -161,6 +161,7 @@ pub fn executer(c: &Contexte, d: Demande, stop: Arc<AtomicBool>, progres: &mut d
         ctx: c.ctx.clone(),
         stop: stop.clone(),
         tampon_resume: Mutex::new(String::new()),
+        pyr: None,
     });
     let mut s = Sortie { texte: String::new(), secours: false, fournisseur: String::new(), modele: String::new(), duree_ms: 0 };
     loop {
