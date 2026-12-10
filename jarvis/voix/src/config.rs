@@ -24,6 +24,8 @@ volume_conversation = 350
 ding = true
 interrompre = true
 couper_en_parlant = true
+mots_pour_couper = 2
+baisser_le_son = true
 [transcription]
 mots = "Jarvis, Pronote"
 [voix]
@@ -188,6 +190,11 @@ impl Config {
         crate::moteurs::CATALOGUE.iter().find(|c| c.2.to_lowercase() == v).map(|c| c.0.to_string()).unwrap_or_else(|| "denise".into())
     }
 
+    /// Nombre de mots reels entendus par-dessus Jarvis qui lui coupent la parole (micro.mots_pour_couper, 1 a 6).
+    pub fn mots_pour_couper(&self) -> usize {
+        (self.num("micro", "mots_pour_couper").round() as i64).clamp(1, 6) as usize
+    }
+
     pub fn params_oreilles(&self, micro: Option<&str>) -> ParamsOreilles {
         let s = |c: &str| self.num("micro", c);
         let micro = micro.map(str::to_string).unwrap_or_else(|| self.txt("micro", "appareil"));
@@ -206,6 +213,9 @@ impl Config {
             volume_min: 150.0,
             volume_min_conversation: s("volume_conversation") as f32,
             sans_micro: std::env::var("JARVIS_SANS_MICRO").is_ok_and(|v| v == "1"),
+            ecoute_pendant_parole: self.oui("micro", "couper_en_parlant"),
+            seuil_voix_pendant: match self.num("conversation", "seuil_voix_pendant") as f32 { v if v > 0.0 => v, _ => 0.85 },
+            volume_min_parole: s("volume_conversation") as f32,
             threads: match self.num("audio", "threads") as usize { 0 => 2, n => n },
         }
     }
@@ -248,5 +258,19 @@ mod tests {
         assert_eq!(c.port_barre(), 47802);
         assert_eq!(c.port(), 47801);
         assert_eq!(c.port_secours(), 47803);
+        assert_eq!(c.mots_pour_couper(), 2);
+        assert!(c.oui("micro", "baisser_le_son"));
+    }
+
+    #[test]
+    fn mots_pour_couper_borne() {
+        let dossier = std::env::temp_dir().join("jarvis-voix-test-mots");
+        let _ = std::fs::create_dir_all(&dossier);
+        for (v, attendu) in [("0", 1), ("1", 1), ("3", 3), ("9", 6), ("-4", 1)] {
+            std::fs::write(dossier.join("config.toml"), format!("[micro]
+mots_pour_couper = {v}
+")).unwrap();
+            assert_eq!(Config::charger(&dossier, None).mots_pour_couper(), attendu, "{v}");
+        }
     }
 }

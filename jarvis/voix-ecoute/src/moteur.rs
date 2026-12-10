@@ -6,7 +6,7 @@ use crate::stt::Stt;
 use crate::texte;
 use crate::vad::Vad;
 use std::collections::VecDeque;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::thread::JoinHandle;
@@ -15,6 +15,10 @@ use std::time::{Duration, Instant};
 pub const BLOC: usize = 1280; // 80 ms a 16 kHz
 const DUREE_BLOC: f32 = 0.08;
 const AVANT_BLOCS: usize = 25; // 2 s de memoire avant le mot-cle
+const PREFIXE_DESSUS_BLOCS: usize = 10; // 0,8 s gardees avant ta voix quand tu parles par-dessus Jarvis
+/// Premiere transcription partielle des 0,4 s de voix, puis toutes les 300 ms.
+const PARTIEL_DES_S: f32 = 0.4;
+const PARTIEL_TOUTES: Duration = Duration::from_millis(300);
 
 pub fn verrou<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -33,6 +37,10 @@ pub struct Inner {
     pub occupe: AtomicUsize,
     pub injection: Mutex<VecDeque<i16>>,
     pub fils: Mutex<Vec<JoinHandle<()>>>,
+    /// Une transcription partielle est en cours (il n'y en a jamais deux a la fois).
+    pub partiel_en_cours: AtomicBool,
+    /// Numero de l'enonce en cours par-dessus Jarvis : un partiel d'un enonce fini n'est pas emis.
+    pub serie_partiel: AtomicU64,
 }
 
 impl Inner {
@@ -98,6 +106,28 @@ impl Inner {
                 i.emettre(EvenementEcoute::Erreur(format!("chargement du STT : {e}")));
             }
             i.occupe.fetch_sub(1, SeqCst);
+        });
+    }
+
+    /// Transcription provisoire (par-dessus Jarvis) : dans un fil a part, sans bloquer la capture du micro. Sans effet si
+    /// une autre est deja en cours. Le resultat n'est emis que si l'enonce n'est pas fini entre-temps.
+    fn lancer_partiel(self: &Arc<Self>, audio: Vec<i16>, serie: u64) {
+        if self.partiel_en_cours.swap(true, SeqCst) {
+            return;
+        }
+        self.lancer_fil(move |i| {
+            let f: Vec<f32> = audio.iter().map(|&s| s as f32 / 32768.0).collect();
+            drop(audio);
+            let r = i.transcrire(&f);
+            i.partiel_en_cours.store(false, SeqCst);
+            if i.serie_partiel.load(SeqCst) != serie {
+                return;
+            }
+            match r {
+                Ok((t, _)) if !t.is_empty() => i.emettre(EvenementEcoute::Partiel { texte: t }),
+                Ok(_) => {}
+                Err(e) => log::warn!("transcription partielle : {e}"),
+            }
         });
     }
 
@@ -307,6 +337,7 @@ impl Moteur {
 
     fn boucle(&mut self) {
         let mut derniere_verif = Instant::now();
+        let (mut parlait, mut dessus) = (false, 0.0f32);
         while !self.i.stop.load(SeqCst) {
             self.gerer_micro();
             if derniere_verif.elapsed() > Duration::from_secs(1) {
@@ -328,6 +359,11 @@ impl Moteur {
                     continue;
                 }
             };
+            if parle && !parlait {
+                self.vad.reinitialiser(); // le VAD n'a rien vu pendant le silence : il repart propre
+                dessus = 0.0;
+            }
+            parlait = parle;
             let seuil = if parle { self.i.cfg.seuil_mot_cle.max(self.i.cfg.seuil_mot_cle_parole) } else { self.i.cfg.seuil_mot_cle };
             let mut recycle = if self.avant.len() >= AVANT_BLOCS { self.avant.pop_front() } else { None };
             match recycle.as_mut() {
@@ -345,8 +381,31 @@ impl Moteur {
                 self.i.precharger();
                 let prefixe: Vec<Vec<i16>> = self.avant.drain(..).collect();
                 self.enregistrer(Mode::Normal, prefixe);
+                continue;
+            }
+            // ta voix par-dessus celle de Jarvis : voix franche (VAD strict) et assez forte, 0,24 s de suite
+            if parle && self.i.cfg.ecoute_pendant_parole {
+                let fort = match self.vad.proba(self.avant.back().map(|b| &b[..]).unwrap_or(&[])) {
+                    Ok(p) => p >= self.i.cfg.seuil_voix_pendant && niveau(self.avant.back().map(|b| &b[..]).unwrap_or(&[])) > self.seuil_dessus(),
+                    Err(_) => false,
+                };
+                dessus = if fort { dessus + DUREE_BLOC } else { 0.0 };
+                if dessus >= 0.24 {
+                    dessus = 0.0;
+                    let n = self.avant.len().min(PREFIXE_DESSUS_BLOCS);
+                    let debut = self.avant.len() - n;
+                    let prefixe: Vec<Vec<i16>> = self.avant.drain(debut..).collect();
+                    self.avant.clear();
+                    self.enregistrer_dessus(prefixe);
+                    self.vad.reinitialiser();
+                }
             }
         }
+    }
+
+    /// Niveau minimal de ta voix par-dessus Jarvis : au-dessus de l'echo de ses enceintes (mesure juste avant).
+    fn seuil_dessus(&self) -> f32 {
+        (self.fond() * 1.5).max(self.i.cfg.volume_min_parole)
     }
 
     fn abandon(&self) -> bool {
@@ -442,6 +501,58 @@ impl Moteur {
                 audio.extend_from_slice(v);
             }
         }
+        self.i.emettre(EvenementEcoute::FinParole);
+        self.i.lancer_stt(audio);
+    }
+}
+
+impl Moteur {
+    /// Ta voix par-dessus celle de Jarvis (deja detectee par la boucle) : on enregistre jusqu'au silence, en
+    /// envoyant des transcriptions partielles tant qu'il parle encore ; la transcription finale couvre TOUT l'enonce,
+    /// depuis le premier mot (les 0,8 s gardees avant la voix comprises).
+    fn enregistrer_dessus(&mut self, prefixe: Vec<Vec<i16>>) {
+        let cfg = self.i.cfg.clone();
+        let seuil = self.seuil_dessus();
+        let silence_fin = cfg.silence_fin_ms as f32 / 1000.0;
+        let duree_max = cfg.duree_max_ms as f32 / 1000.0;
+        let serie = self.i.serie_partiel.fetch_add(1, SeqCst) + 1;
+        let mut audio: Vec<i16> = prefixe.concat();
+        self.i.emettre(EvenementEcoute::DebutParole);
+        let (mut silence, mut parole) = (0.0f32, 0.24f32);
+        let mut dernier_partiel = Instant::now() - PARTIEL_TOUTES;
+        loop {
+            if self.abandon() {
+                self.i.serie_partiel.fetch_add(1, SeqCst);
+                // DebutParole a pu faire baisser la voix de Jarvis : on previent que rien ne vient, il remet le volume
+                self.i.emettre(EvenementEcoute::RienEntendu);
+                return;
+            }
+            self.gerer_micro();
+            let Some(b) = self.bloc(Duration::from_millis(100)) else { continue };
+            let p = match self.vad.proba(&b) {
+                Ok(p) => p,
+                Err(e) => {
+                    self.i.emettre(EvenementEcoute::Erreur(format!("VAD : {e}")));
+                    self.i.serie_partiel.fetch_add(1, SeqCst);
+                    return;
+                }
+            };
+            let n = niveau(&b);
+            let parle = self.i.parle.load(SeqCst);
+            // tant que Jarvis parle, l'echo de ses enceintes ne doit pas prolonger l'enonce : meme exigence qu'au debut
+            let fort = if parle { p >= 0.6 && n > seuil } else { p >= 0.35 && n > seuil * 0.5 };
+            audio.extend_from_slice(&b);
+            parole += DUREE_BLOC;
+            silence = if fort { 0.0 } else { silence + DUREE_BLOC };
+            if silence >= silence_fin || parole >= duree_max {
+                break;
+            }
+            if parle && parole >= PARTIEL_DES_S && dernier_partiel.elapsed() >= PARTIEL_TOUTES && !self.i.partiel_en_cours.load(SeqCst) {
+                dernier_partiel = Instant::now();
+                self.i.lancer_partiel(audio.clone(), serie);
+            }
+        }
+        self.i.serie_partiel.fetch_add(1, SeqCst); // plus de partiel apres la fin de l'enonce
         self.i.emettre(EvenementEcoute::FinParole);
         self.i.lancer_stt(audio);
     }

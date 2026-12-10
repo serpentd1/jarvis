@@ -176,4 +176,32 @@ mod tests {
         assert_eq!(nettoyer_espaces(" Hey Jarvis , quelle heure ? "), "Hey Jarvis, quelle heure?");
         assert_eq!(nettoyer_espaces("a  b"), "a b");
     }
+
+    /// Mesure (a lancer a la main, en release) : `cargo test --release --lib mesure_stt -- --ignored --nocapture`.
+    /// Temps de `Stt::transcrire` sur 1 s et 2 s d'audio synthetique, 2 fils comme JarvisVoix.
+    #[test]
+    #[ignore]
+    fn mesure_stt() {
+        let racine = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        ort::init_from(racine.join("runtime").join("onnxruntime.dll").to_string_lossy().to_string()).commit().unwrap();
+        let mut stt = super::Stt::charger(&racine.join("modeles").join("parakeet"), 2).expect("modele parakeet");
+        for secondes in [1usize, 2, 4] {
+            let audio: Vec<f32> = (0..16000 * secondes)
+                .map(|i| {
+                    let t = i as f32 / 16000.0;
+                    0.3 * (2.0 * std::f32::consts::PI * (180.0 + 40.0 * (t * 3.0).sin()) * t).sin() * (0.5 + 0.5 * (t * 7.0).sin())
+                })
+                .collect();
+            let _ = stt.transcrire(&audio); // 1er passage : echauffement
+            let mut mesures: Vec<u128> = (0..5)
+                .map(|_| {
+                    let t = std::time::Instant::now();
+                    let _ = stt.transcrire(&audio).unwrap();
+                    t.elapsed().as_millis()
+                })
+                .collect();
+            mesures.sort();
+            println!("MESURE_STT {secondes} s d'audio : mediane {} ms (min {} ms, max {} ms)", mesures[2], mesures[0], mesures[4]);
+        }
+    }
 }

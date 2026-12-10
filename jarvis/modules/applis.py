@@ -174,6 +174,44 @@ def installer(ctx, reg):
     reg.outil("fermer_application", "Ferme une application ouverte sur le PC.",
               {"nom": "nom de l'application à fermer"}, ["nom"], fermer_application)
 
+    # --- Jarvis Studio (même exe que le bouton de la barre) ---
+    def ouvrir_studio(texte: str = ""):
+        exe = Path(__file__).resolve().parent.parent / "studio" / "target" / "release" / "JarvisStudio.exe"
+        if not exe.is_file():
+            return Resultat("Jarvis Studio est introuvable : il faut le compiler d'abord.", ok=False)
+        texte = (texte or "").strip()
+        if not texte:
+            try:    # déjà ouvert : on le ramène devant
+                import ctypes
+                h = ctypes.windll.user32.FindWindowW(None, "Jarvis Studio")
+                if h:
+                    ctypes.windll.user32.ShowWindow(h, 9)       # SW_RESTORE
+                    ctypes.windll.user32.SetForegroundWindow(h)
+                    return Resultat("J'ouvre Jarvis Studio.")
+            except Exception:  # noqa: BLE001
+                log.debug("studio : fenêtre non trouvée", exc_info=True)
+        cmd = [str(exe)] + (["--envoyer", texte] if texte else [])
+        try:
+            subprocess.Popen(cmd, cwd=str(exe.parent))
+        except OSError as e:
+            return Resultat(f"Je n'arrive pas à lancer Jarvis Studio : {e}", ok=False)
+        return Resultat("Je demande à Jarvis Studio." if texte else "J'ouvre Jarvis Studio.")
+
+    reg.outil("ouvrir_studio",
+              "Ouvre l'appli Jarvis Studio (ou la ramène devant). Avec `texte`, Studio ouvre une nouvelle "
+              "conversation et lui envoie ce message.",
+              {"texte": "message à envoyer à Studio (facultatif)"}, [], ouvrir_studio)
+
+    def regle_studio(m, texte):
+        # le texte garde sa casse et ses accents : on le retrouve dans la phrase d'origine
+        orig = re.search(r"demand\w*\s+[àa]\s+(?:jarvis\s+)?studio\b[\s,:;.!-]*(.+?)\s*$", texte or "", re.IGNORECASE | re.DOTALL)
+        msg = orig.group(1) if orig else m["msg"]
+        return [("ouvrir_studio", {"texte": msg})]
+
+    reg.regle(r"^(?:(?:ok |alors )?(?:jarvis )?)?(?:lance|ouvre|ouvrir|lancer) (?:moi )?(?:l )?(?:appli |application )?(?:jarvis )?studio$",
+              lambda m, _t: [("ouvrir_studio", {})], priorite=40)
+    reg.regle(r"^(?:(?:ok |alors )?(?:jarvis )?)?demande(?:r)? a (?:jarvis )?studio[ ,:;.!-]*(?P<msg>.+)$", regle_studio, priorite=40)
+
     def regle_lancer(m, _texte):
         nom = m["nom"]
         if nettoyer(nom) in PAS_UNE_APPLI:

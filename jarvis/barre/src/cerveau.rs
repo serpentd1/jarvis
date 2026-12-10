@@ -25,6 +25,8 @@ use crate::data::{Msg, Out};
 use crate::ia::{self, Echec, Requete};
 use crate::jarvis_link;
 use crate::pouvoirs::{self, Sortie};
+use crate::reglage_voix::{self, Entree};
+use crate::reprise::{self, Classement, Coupure};
 use crate::pilotage;
 use crate::securite;
 
@@ -83,10 +85,22 @@ impl Reglages {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Cote {
+    /// Question posée par le cerveau lui-même (reprise après coupure, changement d'un réglage).
+    Action(Box<Action>),
     /// Question posée par un outil des modules Python (numéro donné par la voix).
     Python(u64),
     /// Question posée par un pouvoir de la barre (pouvoirs.rs).
     Rust(u64),
+}
+
+/// Ce que le cerveau fait lui-même quand l'utilisateur répond « oui » à sa question.
+#[derive(Clone, Debug, PartialEq)]
+enum Action {
+    /// « Je reprends ce que je disais ? » : `question` coupée, `dit` (ce qui a été dit), `pas_dit`, `depuis` (à redire
+    /// tel quel si `complet`).
+    Reprise { question: String, dit: String, pas_dit: String, depuis: String, complet: bool },
+    /// « Je mets X à Y ? » : `valeur` est ce qu'on écrit, `dit` la même valeur en toutes lettres.
+    Reglage { entree: Entree, valeur: Value, dit: String },
 }
 
 struct Attente {
@@ -373,6 +387,9 @@ fn outils_barre() -> Vec<Value> {
         o("chronometre", "Démarre, met en pause ou remet à zéro le chronomètre.", &[("commande", "demarrer, pause ou zero", true)]),
         o("ouvrir_page", "Ouvre Pronote ou la boîte mail dans le navigateur.", &[("quoi", "pronote ou mails", true)]),
         o("actualiser_meteo", "Actualise la météo affichée.", &[]),
+        o("ouvrir_studio", "Ouvre l'appli Jarvis Studio (ou la ramène devant). Avec `texte`, Studio ouvre une nouvelle conversation et lui envoie ce message.", &[("texte", "message à envoyer à Studio (facultatif)", false)]),
+        o("chercher_reglage", "Cherche dans les Paramètres de Jarvis (toutes les pages) un réglage et dit où il est et sa valeur actuelle. Ex. « est-ce que tu as un réglage pour couper la parole ? », « où je règle la vitesse de la voix ? ».", &[("demande", "ce qu'on cherche, avec les mots de l'utilisateur", true)]),
+        o("changer_reglage", "Change un réglage des Paramètres de Jarvis (activé / désactivé, nombre, choix) : l'outil demande LUI-MÊME la confirmation à l'utilisateur (« Je mets … à … ? »), ne la demande pas. Jamais les secrets ni les modèles.", &[("reglage", "nom du réglage, avec les mots de l'utilisateur", true), ("valeur", "nouvelle valeur : activé, désactivé, un nombre ou un choix", true)]),
     ]
 }
 
@@ -381,13 +398,13 @@ fn outils_barre() -> Vec<Value> {
 fn tous_les_outils(python: bool) -> Vec<Value> {
     if python {
         if let Some(v) = avec(|e| e.cache_outils.as_ref().filter(|(t, _)| t.elapsed() < Duration::from_secs(45)).map(|(_, v)| v.clone())) {
-            return v;
+            return avec_locaux(v);
         }
         if let Ok(r) = jarvis_link::post("/cerveau/outils", json!({}), 5) {
             let v: Vec<Value> = r["outils"].as_array().cloned().unwrap_or_default();
             if !v.is_empty() {
                 avec(|e| e.cache_outils = Some((Instant::now(), v.clone())));
-                return v;
+                return avec_locaux(v);
             }
         }
     }
@@ -548,6 +565,14 @@ fn outil_barre(nom: &str, args: &Value) -> Option<Res> {
                 _ => rate(),
             }
         }
+        "chercher_reglage" => Some(recherche_reglage(&s("demande"))),
+        "changer_reglage" => Some(preparer_changement(&s("reglage"), &s("valeur")).unwrap_or_else(|| Res { dire: "Je ne trouve pas de réglage que je peux changer à la voix pour ça.".into(), ..Default::default() })),
+        "ouvrir_studio" => {
+            let t = s("texte");
+            let t = t.trim();
+            crate::studio::ouvrir_studio(if t.is_empty() { None } else { Some(t) });
+            fait(if t.is_empty() { "J'ouvre Jarvis Studio.".into() } else { "Je demande à Jarvis Studio.".into() })
+        }
         "actualiser_meteo" => match a_la_barre(ApiReq::WeatherRefresh) {
             Some(_) => fait("Météo actualisée.".into()),
             None => rate(),
@@ -558,13 +583,267 @@ fn outil_barre(nom: &str, args: &Value) -> Option<Res> {
 
 fn executer(nom: &str, args: &Value, python: bool) -> Res {
     crate::sys::log(&format!("cerveau : outil {nom} {args}"));
-    if python {
+    if python && !est_outil_local(nom) {
         return match jarvis_link::post("/cerveau/outil", json!({"nom": nom, "args": args}), 330) {
             Ok(r) => res_python(&r),
             Err(_) => Res { dire: "Désolé, ça n'a pas marché.".into(), ..Default::default() },
         };
     }
     outil_barre(nom, args).unwrap_or_else(|| res_sortie(pouvoirs::appeler(nom, args)))
+}
+
+// ───────────────────────── paramètres à la voix ─────────────────────────
+
+#[cfg(test)]
+static CATALOGUE_TEST: Mutex<Option<Vec<Entree>>> = Mutex::new(None);
+#[cfg(test)]
+static ECRITURES_TEST: Mutex<Vec<(String, Value)>> = Mutex::new(Vec::new());
+
+/// Tous les réglages de la page Paramètres : ceux de la barre (par la fenêtre principale) et ceux de Jarvis (Python).
+/// Le dernier catalogue lu (non vide), gardé 45 s : « mets … à … » ne doit pas relire la fenêtre et Python à chaque fois.
+static CATALOGUE_CACHE: Mutex<Option<(Instant, Vec<Entree>)>> = Mutex::new(None);
+const CATALOGUE_VALIDITE: Duration = Duration::from_secs(45);
+
+fn vider_cache_catalogue() {
+    *CATALOGUE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Catalogue avec cache (pour les commandes « mets … à … »).
+fn catalogue() -> Vec<Entree> {
+    #[cfg(test)]
+    if let Some(c) = CATALOGUE_TEST.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+        return c;
+    }
+    if let Some((t, c)) = CATALOGUE_CACHE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if t.elapsed() < CATALOGUE_VALIDITE {
+            return c.clone();
+        }
+    }
+    let v = lire_catalogue();
+    if !v.is_empty() {
+        *CATALOGUE_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), v.clone()));
+    }
+    v
+}
+
+/// Catalogue relu pour de bon (« est-ce que tu as … » dit les valeurs en cours) ; remet le cache à jour.
+fn catalogue_frais() -> Vec<Entree> {
+    vider_cache_catalogue();
+    catalogue()
+}
+
+fn lire_catalogue() -> Vec<Entree> {
+    let mut v: Vec<Entree> = Vec::new();
+    if let Some(r) = a_la_barre(ApiReq::ReglagesLister) {
+        v.extend(r["entrees"].as_array().into_iter().flatten().filter_map(Entree::depuis_json));
+    }
+    if let Ok(p) = jarvis_link::get("/api/parametres", 4) {
+        if p["ok"].as_bool() != Some(false) {
+            v.extend(reglage_voix::entrees_python(&p));
+        }
+    }
+    v
+}
+
+/// Écrit un réglage par le même chemin que l'interface. Ok(true) : il ne prendra effet qu'au prochain redémarrage.
+fn appliquer(e: &Entree, valeur: &Value) -> Result<bool, String> {
+    #[cfg(test)]
+    {
+        ECRITURES_TEST.lock().unwrap_or_else(|x| x.into_inner()).push((e.cle.clone(), valeur.clone()));
+        return Ok(e.cle.starts_with("py:"));
+    }
+    #[cfg(not(test))]
+    appliquer_reel(e, valeur)
+}
+
+#[cfg(not(test))]
+fn appliquer_reel(e: &Entree, valeur: &Value) -> Result<bool, String> {
+    if let Some(reste) = e.cle.strip_prefix("py:") {
+        let (section, cle) = reste.split_once(':').unwrap_or(("", reste));
+        let corps = if section.is_empty() { json!({"cle": cle, "valeur": valeur}) } else { json!({"section": section, "cle": cle, "valeur": valeur}) };
+        let v = jarvis_link::post("/api/parametres", corps, 30)?;
+        if v["ok"].as_bool() == Some(false) {
+            return Err(v["erreur"].as_str().unwrap_or("refusé").to_string());
+        }
+        Ok(v["redemarrer"].as_bool() == Some(true))
+    } else {
+        let v = a_la_barre(ApiReq::ReglageChanger { cle: e.cle.clone(), valeur: valeur.clone() }).ok_or("la barre ne répond pas")?;
+        if v["ok"].as_bool() == Some(true) { Ok(false) } else { Err(v["erreur"].as_str().unwrap_or("refusé").to_string()) }
+    }
+}
+
+/// Repli quand aucun mot ne correspond : l'IA choisit jusqu'à 3 réglages dans la liste des libellés (4 s au plus).
+fn repli_ia(entrees: &[Entree], demande: &str) -> Vec<usize> {
+    #[cfg(test)]
+    {
+        let _ = (entrees, demande);
+        return Vec::new();
+    }
+    #[cfg(not(test))]
+    {
+        if ia::coupee() {
+            return Vec::new();
+        }
+        let messages = reglage_voix::messages_repli(entrees, demande);
+        let n = entrees.len();
+        let (tx, rx) = channel();
+        std::thread::spawn(move || {
+            let req = Requete { messages, outils: Vec::new(), max_mots: 40, temperature: 0.0, json: true, rapide: ia::a_un_modele_rapide(), contexte: 8192, garder: "30m".into() };
+            let _ = tx.send(ia::discuter(&req, None).ok().map(|r| r.contenu));
+        });
+        rx.recv_timeout(Duration::from_secs(6)).ok().flatten().map(|t| reglage_voix::lire_indices(&t, n)).unwrap_or_default()
+    }
+}
+
+/// « Est-ce que tu as un réglage pour… ? » : où il est, sa valeur, et la proposition de le changer.
+fn recherche_reglage(demande: &str) -> Res {
+    let cat = catalogue_frais();
+    if cat.is_empty() {
+        return Res { dire: "Je n'arrive pas à lire les paramètres pour l'instant.".into(), ..Default::default() };
+    }
+    let mut trouves: Vec<&Entree> = reglage_voix::chercher(&cat, demande, 2);
+    if trouves.is_empty() {
+        trouves = repli_ia(&cat, demande).into_iter().filter_map(|i| cat.get(i)).take(2).collect();
+    }
+    let r = reglage_voix::reponse_recherche(&trouves);
+    let mut res = Res { dire: r.texte, annuler: "D'accord, je ne change rien.".into(), ..Default::default() };
+    if let Some((entree, valeur, dit)) = r.proposition {
+        res.confirmer = Some(Cote::Action(Box::new(Action::Reglage { entree, valeur, dit })));
+    }
+    res
+}
+
+/// « Mets <réglage> à <valeur> » : trouve le réglage, valide la valeur, et pose la question « Je mets … à … ? ».
+/// None : ce n'est pas un réglage (la commande suit son chemin).
+fn preparer_changement(nom: &str, valeur: &str) -> Option<Res> {
+    let cat = catalogue();
+    let e = reglage_voix::chercher_strict(&cat, &normaliser(nom))?;
+    let lib = reglage_voix::libelle_parle(&e.libelle);
+    Some(match reglage_voix::valider(e, valeur) {
+        Err(msg) => Res { dire: msg, ..Default::default() },
+        Ok(v) => {
+            let dit = reglage_voix::valeur_ecrite_parlee(e, &v);
+            Res {
+                dire: format!("Je mets « {lib} » à {dit} ?"),
+                confirmer: Some(Cote::Action(Box::new(Action::Reglage { entree: e.clone(), valeur: v, dit }))),
+                annuler: "D'accord, je ne change rien.".into(),
+                ..Default::default()
+            }
+        }
+    })
+}
+
+/// Déclencheurs vocaux de la recherche et du changement de réglages (texte normalisé).
+fn reglage_a_la_voix(_reg: &Reglages, n: &str) -> Option<Res> {
+    if reglage_voix::declencheur(n) {
+        return Some(recherche_reglage(n));
+    }
+    let (nom, valeur) = reglage_voix::commande_changer(n)?;
+    preparer_changement(&nom, &valeur)
+}
+
+/// Outils que la barre exécute toujours elle-même, même quand la voix (Python) tourne.
+fn est_outil_local(nom: &str) -> bool {
+    matches!(nom, "chercher_reglage" | "changer_reglage" | "ouvrir_studio")
+}
+
+/// « Demande à Studio d'écrire un poème » → Some("d'écrire un poème") (le texte garde sa casse et ses accents).
+fn demande_a_studio(texte: &str) -> Option<String> {
+    static R: OnceLock<Regex> = OnceLock::new();
+    let r = re(&R, r"(?is)^\s*demande(?:r)?\s+(?:à|a)\s+(?:jarvis\s+)?studio\b[\s,:;.!-]*(.+?)\s*$");
+    let m = r.captures(texte)?.get(1)?.as_str().trim();
+    (!m.is_empty()).then(|| m.to_string())
+}
+
+/// « Oui » à une question du cerveau : reprise de la réponse coupée, ou écriture du réglage.
+fn executer_action(reg: &Reglages, d: &Demande, texte: &str, action: Action, sur_phrase: &mut dyn FnMut(&str) -> bool) -> Rep {
+    match action {
+        Action::Reglage { entree, valeur, dit } => {
+            let lib = reglage_voix::libelle_parle(&entree.libelle);
+            let resultat = appliquer(&entree, &valeur);
+            vider_cache_catalogue(); // les valeurs ont changé
+            let phrase = match resultat {
+                Ok(redemarrer) => {
+                    crate::sys::log(&format!("cerveau : réglage « {lib} » mis à {dit}"));
+                    if redemarrer { "C'est fait. Ça prendra effet au prochain redémarrage de Jarvis.".to_string() } else { "C'est fait.".to_string() }
+                }
+                Err(e) => {
+                    crate::sys::log(&format!("cerveau : réglage « {lib} » refusé : {e}"));
+                    "Désolé, je n'ai pas pu changer ce réglage.".to_string()
+                }
+            };
+            fin(reg, d, texte, phrase.clone(), vec![Res { dire: phrase, ..Default::default() }], String::new(), &[])
+        }
+        Action::Reprise { question, dit, pas_dit, depuis, complet } => {
+            let (mut dits, mut coupe) = (Vec::<String>::new(), false);
+            let mut dire = |p: &str, dits: &mut Vec<String>| {
+                if !coupe {
+                    if sur_phrase(p) {
+                        dits.push(p.to_string());
+                    } else {
+                        coupe = true;
+                    }
+                }
+            };
+            let mut termine = false;
+            if complet {
+                // la réponse était finie : on redit tel quel ce qui n'avait pas été dit (depuis le début de la phrase coupée)
+                let source = if depuis.trim().is_empty() { &pas_dit } else { &depuis };
+                let (phrases, _) = phrases_pretes(source, 0, true);
+                for (i, p) in phrases.iter().enumerate() {
+                    dire(&if i == 0 { format!("Je disais donc : {p}") } else { p.clone() }, &mut dits);
+                }
+                termine = !dits.is_empty() || coupe;
+            }
+            if !termine {
+                // la réponse n'était pas finie : l'IA la termine, sans répéter ce qui a été dit
+                let mut systeme = consigne(&reg.nom, &reg.consigne, &quelle_ia(reg));
+                systeme.push_str(&format!(
+                    "\nTu étais en train de répondre à « {question} » quand on t'a coupé la parole. Tu avais déjà dit : « {dit} ». \
+Termine maintenant ta réponse à cette question, en reprenant naturellement là où tu t'étais arrêté, SANS répéter ce que tu as déjà dit. Reste court."
+                ));
+                let demande = if question.trim().is_empty() { "Termine ce que tu disais.".to_string() } else { question.clone() };
+                let messages = vec![json!({"role": "system", "content": systeme}), json!({"role": "user", "content": demande})];
+                let mut nouveau = String::new();
+                let mut f = |p: &str| {
+                    if p == ATTENTE_IA {
+                        return sur_phrase(PHRASE_ATTENTE_IA);
+                    }
+                    if !sur_phrase(p) {
+                        coupe = true;
+                        return false;
+                    }
+                    nouveau.push_str(p);
+                    nouveau.push(' ');
+                    true
+                };
+                let r = discuter_avec_delais(&requete(&messages, &[], 400, false, reg), true, delais_de(reg), ia::a_un_modele_rapide(), appel_reel(), &mut f);
+                let nouveau = nouveau.trim().to_string();
+                if !nouveau.is_empty() || coupe {
+                    dits.push(nouveau);
+                } else {
+                    let c = r.ok().map(|r| nettoyer(&r.contenu)).unwrap_or_default();
+                    let repli = if !c.is_empty() { c } else if !pas_dit.trim().is_empty() { format!("Je disais donc : {pas_dit}") } else { "Je n'arrive pas à retrouver la suite, désolé.".into() };
+                    dits.push(repli);
+                    // rien n'a été dit en direct : tout part dans le reste de la réponse
+                    let tout = dits.join(" ");
+                    return fin(reg, d, texte, tout, Vec::new(), String::new(), &[]);
+                }
+            }
+            let tout = dits.join(" ");
+            let mut r = fin(reg, d, texte, tout, Vec::new(), String::new(), &[]);
+            r.reste = String::new(); // tout a été dit en direct
+            r
+        }
+    }
+}
+
+/// Consigne pour l'IA après une coupure (avec le classement quand on le connaît).
+fn note_de(d: &Demande) -> String {
+    let Some(c) = d.coupe.as_deref() else { return String::new() };
+    // l'IA de classement n'est pas toujours prête : on ne s'appuie sur l'heuristique que pour dire « il y a un lien »
+    let lien = d.verdict.as_ref().and_then(|v| v.pret().map(|x| x.lien).or_else(|| v.heuristique().lien.then_some(true)));
+    note_coupure(c, d.pas_dit.as_deref().unwrap_or(""), d.question_coupee.as_deref().unwrap_or(""), lien)
 }
 
 /// Raccourcis de pouvoirs.rs (téléphone…), utilisés quand la voix ne tourne pas.
@@ -730,6 +1009,14 @@ pub struct Demande {
     pub coupe: Option<String>,
     /// Ce qu'il n'avait pas encore eu le temps de dire quand on l'a coupé (il en fait un mini-résumé ensuite).
     pub pas_dit: Option<String>,
+    /// La demande dont la réponse a été coupée (reprise intelligente).
+    pub question_coupee: Option<String>,
+    /// Le texte à redire si l'utilisateur accepte la reprise (depuis le début de la phrase coupée).
+    pub reprise_depuis: Option<String>,
+    /// La réponse coupée avait fini d'être générée.
+    pub pas_dit_complet: bool,
+    /// Classement lien / importance de la partie non dite (créé par `repondre` ; les tests peuvent le fournir).
+    pub verdict: Option<Classement>,
     /// La voix (Python) tourne : ses modules donnent les outils, les raccourcis et les données.
     pub python: bool,
     /// Données du moment (Pronote, mails, météo…) quand la voix ne tourne pas.
@@ -754,7 +1041,67 @@ fn rep(texte: impl Into<String>, suivi: bool) -> Rep {
 
 /// Répond à ce que dit l'utilisateur. `sur_phrase` reçoit les phrases dès qu'elles sont prêtes
 /// (réponses sans action seulement) ; le reste est dans `Rep::reste`.
-pub fn repondre(d: Demande, sur_phrase: &mut dyn FnMut(&str) -> bool) -> Rep {
+pub fn repondre(mut d: Demande, sur_phrase: &mut dyn FnMut(&str) -> bool) -> Rep {
+    let n = normaliser(&enlever_mot_activation(&d.texte));
+    let coupure = Coupure {
+        coupe: d.coupe.clone().unwrap_or_default(),
+        pas_dit: d.pas_dit.clone().unwrap_or_default(),
+        question: d.question_coupee.clone().unwrap_or_default(),
+        reprise_depuis: d.reprise_depuis.clone().unwrap_or_default(),
+        complet: d.pas_dit_complet,
+    };
+    // Reprise après coupure : le classement (lien ? important ?) part en parallèle de la réponse
+    if d.verdict.is_none() && !coupure.pas_dit.trim().is_empty() && !n.is_empty() {
+        let (contexte, garder) = d.reglages.as_ref().map(|r| (r.contexte, r.garder.clone())).unwrap_or((Reglages::default().contexte, Reglages::default().garder));
+        d.verdict = Some(Classement::lancer(&coupure, &d.texte, move |m| classer_par_ia(m, contexte, garder)));
+    }
+    let verdict = d.verdict.clone();
+    let mut coupe_encore = false;
+    let mut r = repondre_interne(d, &mut |p| {
+        let ok = sur_phrase(p);
+        coupe_encore |= !ok;
+        ok
+    });
+    // Sortie commune (raccourci, règles Python, outils, IA) : la question de reprise est ajoutée ici
+    if let Some(v) = verdict {
+        if !n.is_empty() && !coupe_encore && !r.suivi && avec(|e| e.attente.is_none()) {
+            let dec = v.obtenir();
+            crate::sys::log(&format!("cerveau : coupure, lien={} important={}", dec.lien, dec.important));
+            if reprise::faut_demander(dec, &coupure.pas_dit, &n) {
+                ajouter_question_reprise(&mut r, &coupure);
+            }
+        }
+    }
+    r
+}
+
+/// Petit appel de classement (JSON, température 0, réponse courte, modèle rapide s'il y en a un).
+fn classer_par_ia(messages: Vec<Value>, contexte: u32, garder: String) -> Option<String> {
+    if ia::coupee() {
+        return None;
+    }
+    let req = Requete { messages, outils: Vec::new(), max_mots: 30, temperature: 0.0, json: true, rapide: ia::a_un_modele_rapide(), contexte, garder };
+    ia::discuter(&req, None).ok().map(|r| r.contenu)
+}
+
+/// « Je reprends ce que je disais ? » à la fin de la réponse, avec une question oui / non en attente.
+fn ajouter_question_reprise(r: &mut Rep, c: &Coupure) {
+    let ajout = |t: &str| if t.trim().is_empty() { reprise::PHRASE_REPRISE.to_string() } else { format!("{} {}", t.trim_end(), reprise::PHRASE_REPRISE) };
+    r.texte = ajout(&r.texte);
+    r.reste = ajout(&r.reste);
+    r.suivi = true;
+    let texte = r.texte.clone();
+    let action = Action::Reprise { question: c.question.clone(), dit: c.coupe.clone(), pas_dit: c.pas_dit.clone(), depuis: c.reprise_depuis.clone(), complet: c.complet };
+    avec(|e| {
+        e.attente = Some(Attente { cote: Cote::Action(Box::new(action)), annuler: "D'accord.".into(), quand: Instant::now() });
+        // la question fait partie de ce que Jarvis a dit : l'historique la garde
+        if let Some(m) = e.histo.back_mut().and_then(|ech| ech.iter_mut().rev().find(|m| m["role"] == "assistant" && m.get("tool_calls").is_none())) {
+            m["content"] = json!(texte.chars().take(1200).collect::<String>());
+        }
+    });
+}
+
+fn repondre_interne(d: Demande, sur_phrase: &mut dyn FnMut(&str) -> bool) -> Rep {
     if let Some(r) = &d.reglages {
         avec(|e| e.reg_voix = Some(r.clone()));
         ia::rapide_ollama(&r.modele_rapide);
@@ -775,13 +1122,36 @@ pub fn repondre(d: Demande, sur_phrase: &mut dyn FnMut(&str) -> bool) -> Rep {
     }
 
     // 1. réponse à une question oui / non : seul un « oui » explicite, dans les 30 s, exécute l'action
-    if let Some(a) = avec(|e| e.attente.take()) {
+    let attente = avec(|e| e.attente.take());
+    let (action, attente) = match attente {
+        Some(a) if matches!(a.cote, Cote::Action(_)) => (Some(a), None),
+        autre => (None, autre),
+    };
+    // question du cerveau lui-même (reprise, changement d'un réglage) : « oui » l'exécute, « non » l'annule,
+    // tout autre chose abandonne la question sans reproche et la demande suit son cours
+    if let Some(a) = action {
+        let Cote::Action(act) = &a.cote else { unreachable!() };
+        let reprise = matches!(**act, Action::Reprise { .. });
+        let oui = if reprise { reprise::est_accord(&n) } else { est_oui(&n) };
+        let expiree = a.quand.elapsed() >= ATTENTE_VALIDE;
+        if oui && !expiree {
+            return executer_action(&reg, &d, &texte, (**act).clone(), sur_phrase);
+        }
+        if oui && !reprise {
+            return rep("J'ai attendu trop longtemps : redemande-moi.", false);
+        }
+        if est_non(&n) {
+            return fin(&reg, &d, &texte, a.annuler.clone(), vec![Res { dire: a.annuler.clone(), ..Default::default() }], String::new(), &[]);
+        }
+    }
+    if let Some(a) = attente {
         let expiree = a.quand.elapsed() >= ATTENTE_VALIDE;
         let oui = est_oui(&n);
         if oui && !expiree {
             let r = match &a.cote {
                 Cote::Rust(id) => res_sortie(pouvoirs::confirmer(*id, true)),
                 Cote::Python(id) => jarvis_link::post("/cerveau/confirmer", json!({"id": id}), 330).map(|v| res_python(&v)).unwrap_or(Res { dire: "Désolé, ça n'a pas marché.".into(), ..Default::default() }),
+                Cote::Action(_) => Res::default(),
             };
             return fin(&reg, &d, &texte, r.dire.clone(), vec![r], String::new(), &[]);
         }
@@ -816,6 +1186,11 @@ pub fn repondre(d: Demande, sur_phrase: &mut dyn FnMut(&str) -> bool) -> Rep {
         return rep(dire, false);
     }
 
+    // paramètres à la voix : « est-ce que tu as un réglage pour… », « mets <réglage> à <valeur> »
+    if let Some(res) = reglage_a_la_voix(&reg, &n) {
+        return fin(&reg, &d, &texte, res.dire.clone(), vec![res], String::new(), &[]);
+    }
+
     // 2. ce qui passe avant l'IA : révision en cours, « oublie tout », raccourcis instantanés
     if d.python {
         if let Ok(v) = jarvis_link::post("/cerveau/avant", json!({"texte": texte, "source": d.source}), 330) {
@@ -838,6 +1213,14 @@ pub fn repondre(d: Demande, sur_phrase: &mut dyn FnMut(&str) -> bool) -> Rep {
             return rep("C'est oublié. On repart de zéro.", false);
         }
         if !plusieurs_ordres(&n) {
+            if matches!(n.trim(), "ouvre studio" | "ouvre jarvis studio" | "lance studio" | "lance jarvis studio") {
+                crate::studio::ouvrir_studio(None);
+                return rep("J'ouvre Jarvis Studio.", false);
+            }
+            if let Some(msg) = demande_a_studio(&enlever_mot_activation(&d.texte)) {
+                crate::studio::ouvrir_studio(Some(&msg));
+                return rep("Je demande à Jarvis Studio.", false);
+            }
             if let Some(appel) = raccourci_local(&n, &texte) {
                 return executer_tout(&reg, &d, &texte, vec![appel], String::new(), sur_phrase, false);
             }
@@ -889,32 +1272,48 @@ pub fn corriger_coupe(dit: &str) {
     });
 }
 
-/// Consigne pour l'IA quand l'utilisateur lui a parlé par-dessus : où il en était, et ce qu'il n'a pas dit.
-/// Il répond d'abord au nouveau message, puis résume en une phrase ce qui restait, si c'est encore utile.
-pub fn note_coupure(dit: &str, pas_dit: &str) -> String {
+/// Consigne pour l'IA quand l'utilisateur lui a parlé par-dessus : où il en était, ce qu'il n'a pas dit, et comment
+/// répondre selon qu'il y a un lien (ou non) entre la nouvelle demande et la réponse coupée.
+/// `lien` : Some(true) = lié, Some(false) = sans rapport, None = à juger.
+pub fn note_coupure(dit: &str, pas_dit: &str, question: &str, lien: Option<bool>) -> String {
     let dit = dit.trim().trim_matches('…').trim();
     if dit.is_empty() {
         return String::new();
     }
     let n = dit.chars().count();
     let fin: String = dit.chars().skip(n.saturating_sub(300)).collect();
+    let question = question.trim();
+    let sur = if question.is_empty() { String::new() } else { format!(" (en réponse à « {} »)", question.chars().take(200).collect::<String>()) };
     let mut note = format!(
-        "\nTu viens d'être coupé par l'utilisateur pendant que tu disais : « {fin} ». C'est normal dans une discussion : \
+        "\nTu viens d'être coupé par l'utilisateur pendant que tu disais : « {fin} »{sur}. C'est normal dans une discussion : \
 ne le prends pas mal et ne t'excuse pas."
     );
     let reste = pas_dit.trim();
     if reste.is_empty() {
         note.push_str(" Réponds simplement à ce qu'il vient de dire.");
-    } else {
-        let reste: String = reste.chars().take(400).collect();
-        note.push_str(&format!(
-            " Tu n'as pas eu le temps de dire : « {reste} ». Réponds D'ABORD à ce qu'il vient de dire. Ensuite, seulement \
-si c'est encore utile (même sujet, et il ne t'a pas demandé d'arrêter ou de changer de sujet), ajoute UNE phrase très \
-courte qui résume ce que tu n'avais pas eu le temps de dire, par exemple « Et pour finir ce que je disais : … ». \
-Sinon, n'en parle pas."
-        ));
+        return note;
     }
+    let reste: String = reste.chars().take(400).collect();
+    note.push_str(&format!(" Tu n'as pas eu le temps de dire : « {reste} »."));
+    note.push_str(match lien {
+        Some(true) => " Sa nouvelle demande est LIÉE à ce que tu disais : réponds-y en tenant compte de ce que tu as déjà dit ET de ce qui restait à dire. \
+Ne répète pas ce qui est déjà dit, et ne pose aucune question de reprise. Si une partie de ce qui restait répond à sa demande, donne-la.",
+        Some(false) => " Sa nouvelle demande n'a AUCUN rapport avec ce que tu disais : réponds UNIQUEMENT à la nouvelle demande, sans parler de la réponse \
+coupée ni de ce qui restait, et sans question de reprise (le système s'en occupe).",
+        None => " Réponds à ce qu'il vient de dire. Si c'est lié à ce que tu disais, tiens compte de ce que tu as déjà dit et de ce qui restait, sans \
+répéter et sans question de reprise. Sinon, réponds seulement à la nouvelle demande, sans parler de la réponse coupée (le système s'occupe de proposer la reprise).",
+    });
     note
+}
+
+/// Les outils que la barre exécute elle-même, ajoutés à la liste de Python s'ils n'y sont pas.
+fn avec_locaux(mut v: Vec<Value>) -> Vec<Value> {
+    for o in outils_barre().into_iter().filter(|o| est_outil_local(nom_outil(o))) {
+        if !v.iter().any(|x| nom_outil(x) == nom_outil(&o)) {
+            v.push(o);
+        }
+    }
+    v
 }
 
 fn donnees(d: &Demande, texte: &str) -> String {
@@ -935,9 +1334,7 @@ fn quelle_ia(reg: &Reglages) -> String {
 
 fn ia(reg: &Reglages, d: &Demande, texte: &str, n: &str, sur_phrase: &mut dyn FnMut(&str) -> bool) -> Rep {
     let mut systeme = consigne(&reg.nom, &reg.consigne, &quelle_ia(reg));
-    if let Some(c) = d.coupe.as_deref() {
-        systeme.push_str(&note_coupure(c, d.pas_dit.as_deref().unwrap_or("")));
-    }
+    systeme.push_str(&note_de(d));
     systeme.push('\n');
     systeme.push_str(&donnees(d, texte));
     let mut messages = vec![json!({"role": "system", "content": systeme})];
@@ -1177,6 +1574,7 @@ en une ou deux phrases parlées (plus seulement si on te demande un résumé ou 
 résultats. Ne lis ni les liens, ni les noms d'outils, ni les numéros des résultats. Si les résultats ne donnent pas \
 la réponse, dis-le simplement.",
     );
+    systeme.push_str(&note_de(d));
     let mut messages = vec![json!({"role": "system", "content": systeme})];
     messages.extend(avec(|e| e.histo.iter().flatten().cloned().collect::<Vec<_>>()));
     messages.push(json!({"role": "user", "content": texte}));
@@ -1562,5 +1960,168 @@ mod tests {
         assert!(besoin_d_internet(&normaliser("Résume la page que j'ai ouverte dans Chrome")));
         assert!(!besoin_d_internet(&normaliser("Raconte-moi une blague")));
         assert!(!besoin_d_internet(&normaliser("Combien font 7 fois 8 ?")));
+    }
+
+    // ───────── reprise après coupure et recherche dans les paramètres ─────────
+
+    static VERROU_TEST: Mutex<()> = Mutex::new(());
+
+    fn demande(texte: &str) -> Demande {
+        Demande { texte: texte.into(), source: "voix".into(), coupe: None, pas_dit: None, question_coupee: None, reprise_depuis: None, pas_dit_complet: false, verdict: None, python: false, contexte: None, reglages: None }
+    }
+
+    /// Prend le verrou des tests qui touchent à l'état global, remet l'état à zéro et installe le catalogue factice.
+    fn etat_propre() -> std::sync::MutexGuard<'static, ()> {
+        let g = VERROU_TEST.lock().unwrap_or_else(|e| e.into_inner());
+        avec(|e| {
+            e.attente = None;
+            e.histo.clear();
+        });
+        let mut cat = crate::reglage_voix::tests::catalogue();
+        for x in cat.iter_mut() {
+            x.cle = format!("py:test:{}", normaliser(&x.libelle).replace(' ', "_"));
+        }
+        *CATALOGUE_TEST.lock().unwrap() = Some(cat);
+        ECRITURES_TEST.lock().unwrap().clear();
+        g
+    }
+
+    fn dire(texte: &str, d: Demande) -> (Rep, Vec<String>) {
+        let _ = texte;
+        let mut phrases = Vec::new();
+        let r = repondre(d, &mut |p| {
+            phrases.push(p.to_string());
+            true
+        });
+        (r, phrases)
+    }
+
+    #[test]
+    fn recherche_vocale_puis_changement_apres_oui() {
+        let _g = etat_propre();
+        let (r, _) = dire("", demande("Est-ce que t'as un truc pour couper la parole dans tes paramètres ?"));
+        assert!(r.texte.starts_with("Oui : dans Paramètres, page Jarvis et voix, il y a « Couper la parole à Jarvis en parlant », actuellement activé."), "{}", r.texte);
+        assert!(r.texte.ends_with("Pour le premier, tu veux que je le désactive ?"), "{}", r.texte);
+        assert!(r.suivi, "la voix doit écouter sans mot de réveil");
+        assert!(ECRITURES_TEST.lock().unwrap().is_empty(), "rien n'est changé avant le oui");
+        let (r, _) = dire("", demande("oui"));
+        assert!(r.texte.starts_with("C'est fait."), "{}", r.texte);
+        assert!(r.texte.contains("redémarrage"), "{}", r.texte);
+        let w = ECRITURES_TEST.lock().unwrap().clone();
+        assert_eq!(w, vec![("py:test:couper_la_parole_a_jarvis_en_parlant".to_string(), json!(false))]);
+    }
+
+    #[test]
+    fn recherche_vocale_sans_resultat_ou_refus() {
+        let _g = etat_propre();
+        let (r, _) = dire("", demande("est-ce que tu as une option pour la cuisine dans les paramètres"));
+        assert_eq!(r.texte, "Non, je n'ai pas de réglage pour ça.");
+        assert!(!r.suivi);
+        let (r, _) = dire("", demande("il y a un réglage pour la vitesse de la voix ?"));
+        assert!(r.texte.contains("Lenteur de la voix"), "{}", r.texte);
+        assert!(r.texte.contains("Dis-moi par exemple : mets Lenteur de la voix à 1."), "{}", r.texte);
+        assert!(!r.suivi);
+        // un « non » à la proposition de changer : rien n'est écrit
+        let _ = dire("", demande("est-ce que t'as un réglage pour les annonces à voix haute ?"));
+        let (r, _) = dire("", demande("non"));
+        assert_eq!(r.texte, "D'accord, je ne change rien.");
+        assert!(ECRITURES_TEST.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn commande_mets_reglage_a_valeur() {
+        let _g = etat_propre();
+        let (r, _) = dire("", demande("mets l'arrondi des coins à 30"));
+        assert_eq!(r.texte, "Je mets « Arrondi des coins » à 30 px ?");
+        assert!(r.suivi);
+        let (r, _) = dire("", demande("oui"));
+        assert!(r.texte.starts_with("C'est fait."));
+        assert_eq!(ECRITURES_TEST.lock().unwrap().clone(), vec![("py:test:arrondi_des_coins".to_string(), json!(30.0))]);
+        // hors bornes : on le dit, sans rien demander
+        let (r, _) = dire("", demande("règle l'arrondi des coins sur 100"));
+        assert!(r.texte.contains("entre 6 px et 40 px"), "{}", r.texte);
+        assert!(!r.suivi);
+        // pas un réglage : la commande suit son chemin
+        let reg = Reglages::default();
+        for p in ["mets la musique sur pause", "mets le volume à 50", "règle une alarme à 7 heures", "mets un minuteur sur 5 minutes"] {
+            assert!(reglage_a_la_voix(&reg, &normaliser(p)).is_none(), "{p}");
+        }
+    }
+
+    #[test]
+    fn nouveaux_outils_toujours_locaux_meme_avec_python() {
+        let _g = etat_propre();
+        assert!(est_outil_local("chercher_reglage") && est_outil_local("changer_reglage") && !est_outil_local("lancer_minuteur"));
+        let noms: Vec<String> = outils_barre().iter().map(|o| nom_outil(o).to_string()).collect();
+        assert!(noms.contains(&"chercher_reglage".to_string()) && noms.contains(&"changer_reglage".to_string()));
+        // la liste venue de Python reçoit les deux outils
+        let v = avec_locaux(vec![outil("minuteur", "x")]);
+        assert_eq!(v.iter().filter(|o| est_outil_local(nom_outil(o))).count(), 2);
+        // python = true : exécuté ici (pas d'envoi à Python, qui ne les connaît pas)
+        let r = executer("chercher_reglage", &json!({"demande": "couper la parole"}), true);
+        assert!(r.dire.starts_with("Oui : dans Paramètres, page Jarvis et voix"), "{}", r.dire);
+        let r = executer("changer_reglage", &json!({"reglage": "annonces à voix haute", "valeur": "activé"}), true);
+        assert_eq!(r.dire, "Je mets « Annonces à voix haute » à activé ?");
+        assert!(r.confirmer.is_some());
+        assert!(ECRITURES_TEST.lock().unwrap().is_empty());
+        // un secret ou un modèle ne se change jamais
+        let r = executer("changer_reglage", &json!({"reglage": "mots pour couper la parole", "valeur": "stop"}), true);
+        assert!(r.confirmer.is_none());
+    }
+
+    fn avec_coupure(texte: &str, lien: bool, important: bool) -> Demande {
+        let mut d = demande(texte);
+        d.coupe = Some("Demain il fera beau sur la région".into());
+        d.pas_dit = Some("avec 22 degrés et un peu de vent le soir, rafales jusqu'à cinquante kilomètres heure".into());
+        d.question_coupee = Some("Quel temps fait-il demain ?".into());
+        d.reprise_depuis = Some("Demain il fera beau. Il y aura 22 degrés et un peu de vent.".into());
+        d.pas_dit_complet = true;
+        d.verdict = Some(Classement::fixe(reprise::Decision { lien, important }));
+        d
+    }
+
+    #[test]
+    fn reprise_proposee_quand_pas_de_lien_et_important() {
+        let _g = etat_propre();
+        let (r, _) = dire("", avec_coupure("oublie tout", false, true));
+        assert!(r.texte.ends_with("Je reprends ce que je disais ?"), "{}", r.texte);
+        assert!(r.reste.ends_with("Je reprends ce que je disais ?"));
+        assert!(r.suivi, "la voix écoute sans mot de réveil");
+        // oui : la réponse était finie, on redit tel quel, en phrases
+        let (r, phrases) = dire("", demande("oui"));
+        assert_eq!(phrases.first().map(String::as_str), Some("Je disais donc : Demain il fera beau."));
+        assert!(phrases.join(" ").contains("22 degrés et un peu de vent."));
+        assert!(r.reste.is_empty() && !r.suivi);
+    }
+
+    #[test]
+    fn reprise_refusee_ou_ignoree() {
+        let _g = etat_propre();
+        let _ = dire("", avec_coupure("oublie tout", false, true));
+        let (r, phrases) = dire("", demande("non"));
+        assert_eq!(r.texte, "D'accord.");
+        assert!(phrases.is_empty());
+        // lien : pas de question de reprise ; pas important : non plus
+        let (r, _) = dire("", avec_coupure("oublie tout", true, true));
+        assert!(!r.texte.contains("Je reprends"), "{}", r.texte);
+        assert!(!r.suivi);
+        let (r, _) = dire("", avec_coupure("oublie tout", false, false));
+        assert!(!r.texte.contains("Je reprends"));
+        // rien de non dit : rien à reprendre
+        let mut d = avec_coupure("oublie tout", false, true);
+        d.pas_dit = None;
+        let (r, _) = dire("", d);
+        assert!(!r.texte.contains("Je reprends"));
+    }
+
+    #[test]
+    fn note_de_coupure_selon_le_lien() {
+        let n = |l| note_coupure("Demain il fera beau", "avec du vent", "Quel temps demain ?", l);
+        assert!(n(Some(true)).contains("LIÉE"));
+        assert!(n(Some(true)).contains("ne pose aucune question de reprise"));
+        assert!(n(Some(false)).contains("AUCUN rapport"));
+        assert!(n(None).contains("Quel temps demain ?") && n(None).contains("avec du vent"));
+        assert_eq!(note_coupure("", "x", "", None), "");
+        assert!(note_coupure("Il fait beau", "", "", None).contains("Réponds simplement"));
     }
 }

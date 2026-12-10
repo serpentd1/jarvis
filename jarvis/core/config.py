@@ -16,7 +16,8 @@ DEFAUTS = {
                 "givre_exe": "", "givre_arguments": ""},
     "micro": {"appareil": "", "seuil_activation": 0.5, "silence_fin": 0.6, "duree_max": 20,
               "attente_debut": 6, "conversation": 5, "conversation_continue": True, "fin_conversation": 60,
-              "volume_conversation": 350, "ding": True, "interrompre": True, "couper_en_parlant": True},
+              "volume_conversation": 350, "ding": True, "interrompre": True, "couper_en_parlant": True,
+              "mots_pour_couper": 2, "baisser_le_son": True},
     "transcription": {"modele": "large-v3-turbo", "appareil": "auto", "precision": "int8_float16",
                       "mots": "Jarvis, Pronote"},
     # sortie : le haut-parleur de Jarvis seulement (un morceau de son nom, ex. "JBL" ; vide = sortie de Windows)

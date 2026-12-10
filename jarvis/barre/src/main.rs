@@ -18,6 +18,8 @@ mod ia;
 mod ile_settings;
 mod imprimante;
 mod reglages;
+mod reglage_voix;
+mod reprise;
 mod island;
 mod island_cards;
 mod island_big;
@@ -39,6 +41,7 @@ mod profils;
 mod pouvoirs;
 mod pronote;
 mod settings;
+mod studio;
 mod sys;
 mod telephone;
 mod widgets;
@@ -1055,6 +1058,66 @@ impl App {
             _ => {}
         }
         self.ile_render();
+    }
+
+    /// Change un réglage de la grande appli › Paramètres demandé à la voix (clé de `reglages::entrees`),
+    /// par les mêmes fonctions que les boutons de la fenêtre.
+    fn reglage_voix_changer(&mut self, cle: &str, valeur: &serde_json::Value) -> Result<(), String> {
+        use settings::K;
+        let morceaux: Vec<&str> = cle.split(':').collect();
+        match morceaux.as_slice() {
+            ["ile", i] => {
+                let list = ile_settings::opts();
+                let o = list.get(i.parse::<usize>().map_err(|e| e.to_string())?).ok_or("réglage inconnu")?;
+                let old = self.cfg.ile.clone();
+                match &o.k {
+                    ile_settings::K::B(f) => {
+                        let want = valeur.as_bool().ok_or("il faut oui ou non")?;
+                        if *f(&mut self.cfg.ile) != want {
+                            ile_settings::change(o, &mut self.cfg.ile, 1);
+                        }
+                    }
+                    ile_settings::K::N(f, min, max, _, _) => {
+                        let v = valeur.as_f64().ok_or("il faut un nombre")? as f32;
+                        *f(&mut self.cfg.ile) = v.clamp(*min, *max);
+                    }
+                    ile_settings::K::C(f, list) => {
+                        let j = valeur.as_str().and_then(|s| s.parse::<usize>().ok()).filter(|j| *j < list.len()).ok_or("choix inconnu")?;
+                        *f(&mut self.cfg.ile) = j;
+                    }
+                }
+                self.ile_cfg_changed(&old);
+            }
+            ["par", sp, idx] => {
+                let (sp, idx) = (sp.parse::<usize>().map_err(|e| e.to_string())?, idx.parse::<usize>().map_err(|e| e.to_string())?);
+                let info = self.settings_info();
+                let Some((k, Some(f), _)) = settings::spec(sp, &info).into_iter().nth(idx) else { return Err("réglage inconnu".into()) };
+                match k {
+                    K::Toggle => {
+                        let want = valeur.as_bool().ok_or("il faut oui ou non")?;
+                        if settings::get_b(&self.cfg, f) != want {
+                            settings::set_b(&mut self.cfg, f, want);
+                            self.apply(f);
+                        }
+                    }
+                    K::Slider(min, max, _, _) => {
+                        let v = valeur.as_f64().ok_or("il faut un nombre")? as f32;
+                        settings::set_f(&mut self.cfg, f, v.clamp(min, max));
+                        self.apply(f);
+                    }
+                    K::Seg(opts) => {
+                        let j = valeur.as_str().and_then(|s| s.parse::<usize>().ok()).filter(|j| *j < opts.len()).ok_or("choix inconnu")?;
+                        settings::set_i(&mut self.cfg, f, j);
+                        self.apply(f);
+                    }
+                    _ => return Err("ce réglage ne se change pas à la voix".into()),
+                }
+            }
+            _ => return Err("ce réglage ne se change pas à la voix".into()),
+        }
+        self.save_soon();
+        self.ile_render();
+        Ok(())
     }
 
     /// Applique un réglage modifié (aperçu en direct sur les widgets).
@@ -2580,6 +2643,10 @@ impl App {
                 source: "ile".into(),
                 coupe: None,
                 pas_dit: None,
+                question_coupee: None,
+                reprise_depuis: None,
+                pas_dit_complet: false,
+                verdict: None,
                 python: self.jarvis.online(),
                 contexte: Some(format!("{style}{ctx}")),
                 reglages: None,
@@ -3053,6 +3120,7 @@ impl App {
                 self.mem.zoom = 1.0;
             }
             Action::Ile(A_BIG_CLOSE) => self.big_close(),
+            Action::Ile(island::A_OPEN_STUDIO) => studio::ouvrir_studio(None),
             Action::Ile(A_ACCOUNTS) => self.big_open("comptes"),
             Action::Ile(A_BIG_OPEN) => self.big_open("accueil"),
             Action::Ile(A_SETTINGS_ACC) => self.open_settings_at(3),
@@ -3934,6 +4002,15 @@ impl App {
             }
             api::ApiReq::Imprimante { action } => match self.printer_ordre(&action) {
                 Ok(t) => ok(&tx, json!({"ok": true, "dire": t})),
+                Err(e) => ok(&tx, json!({"ok": false, "erreur": e})),
+            },
+            api::ApiReq::ReglagesLister => {
+                let info = self.settings_info();
+                let liste: Vec<serde_json::Value> = reglages::entrees(&self.cfg, &info).iter().map(|e| e.vers_json()).collect();
+                ok(&tx, json!({"ok": true, "entrees": liste}));
+            }
+            api::ApiReq::ReglageChanger { cle, valeur } => match self.reglage_voix_changer(&cle, &valeur) {
+                Ok(()) => ok(&tx, json!({"ok": true})),
                 Err(e) => ok(&tx, json!({"ok": false, "erreur": e})),
             },
             api::ApiReq::Quit => {

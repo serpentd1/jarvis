@@ -129,6 +129,11 @@ fn main() -> eframe::Result {
                 let vue = std::env::args().nth(i + 1).unwrap_or_default();
                 a.demo_bots(&cc.egui_ctx, &vue);
             }
+            if let Some(i) = std::env::args().position(|x| x == "--envoyer") {
+                if let Some(t) = std::env::args().nth(i + 1) {
+                    a.envoyer_au_demarrage(&cc.egui_ctx, &t);
+                }
+            }
             Ok(Box::new(a))
         }),
     )

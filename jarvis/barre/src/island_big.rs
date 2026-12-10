@@ -19,7 +19,7 @@ pub const BIG_H: f32 = 720.0;
 pub const SEC_PARAMS: usize = 17;
 
 /// Sections de la grande île, dans l'ordre de la barre.
-pub const SECTIONS: [(View, Tab, &str); 21] = [
+pub const SECTIONS: [(View, Tab, &str); 22] = [
     (View::Today, Tab::Today, "Aujourd'hui"),
     (View::Main, Tab::Home, "Accueil"),
     (View::Chat, Tab::Jarvis, "Jarvis"),
@@ -41,6 +41,7 @@ pub const SECTIONS: [(View, Tab, &str); 21] = [
     (View::Accounts, Tab::Accounts, "Comptes"),
     (View::History, Tab::History, "Historique"),
     (View::Printer, Tab::Printer, "Imprimante 3D"),
+    (View::Studio, Tab::Studio, "Studio"),
 ];
 
 /// État d'interface des sections (liste de tâches choisie, date du rappel, confirmation…).
@@ -291,6 +292,25 @@ pub fn big_view(c: &mut Ctx, r: &R, w: f32, h: f32) {
     c.oy = oy;
 }
 
+/// Page « Studio » : un gros bouton qui ouvre l'appli Jarvis Studio.
+fn studio_page(c: &mut Ctx, r: &R, w: f32, h: f32) {
+    let t = c.t;
+    c.text(Wt::Semibold, 18.0, SIDE, 40.0, t.fg, "Jarvis Studio");
+    let phrase = "L'appli pour discuter avec Jarvis en grand : conversations, historique et réglages. Dis aussi « ouvre Studio » ou « demande à Studio … ».";
+    let lignes = c.wrap(Wt::Regular, 13.0, phrase, (w - 2.0 * SIDE).max(120.0));
+    let mut y = 66.0;
+    for l in lignes.iter().take(4) {
+        c.text(Wt::Regular, 13.0, SIDE, y, t.fg2, l);
+        y += 20.0;
+    }
+    let (bw, bh) = (300.0f32.min(w - 2.0 * SIDE), 64.0);
+    let by = (y + 20.0).min(h - bh - 10.0);
+    let hov = survole(c, r, SIDE, by, bw, bh);
+    c.rr(SIDE, by, bw, bh, 18.0, t.accent.a(if hov { 1.0 } else { 0.85 }));
+    c.text_c(Wt::Semibold, 16.0, SIDE + bw / 2.0, by + bh / 2.0 + 6.0, WHITE, "Ouvrir Jarvis Studio");
+    c.hit(SIDE, by, bw, bh, Action::Ile(crate::island::A_OPEN_STUDIO));
+}
+
 fn contenu(c: &mut Ctx, r: &R, cw: f32, ch: f32) {
     match r.st.view {
         View::Main => big_home(c, r, cw, ch),
@@ -307,6 +327,7 @@ pub fn section_page(c: &mut Ctx, r: &R, v: View, w: f32, h: f32) -> bool {
     match v {
         View::Today => today_page(c, r, w, h),
         View::Printer => printer_page(c, r, w, h),
+        View::Studio => studio_page(c, r, w, h),
         View::Tasks => tasks_page(c, r, w, h),
         View::Reminders => reminders_page(c, r, w, h),
         View::Habits => habits_page(c, r, w, h),

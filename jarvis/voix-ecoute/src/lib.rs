@@ -17,7 +17,7 @@ pub use config::{ConfigEcoute, EvenementEcoute};
 use moteur::{verrou, Inner};
 use std::collections::VecDeque;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -44,6 +44,8 @@ impl Ecoute {
             occupe: AtomicUsize::new(0),
             injection: Mutex::new(VecDeque::new()),
             fils: Mutex::new(Vec::new()),
+            partiel_en_cours: AtomicBool::new(false),
+            serie_partiel: AtomicU64::new(0),
         });
         // Le STT se charge en même temps que le mot-clé et le VAD (en arrière-plan : « Hey Jarvis » est prêt dès
         // que ceux-là le sont ; si le STT échoue, l'erreur remonte par un événement Erreur).
@@ -73,7 +75,8 @@ impl Ecoute {
         }
     }
 
-    /// Anti-echo : pendant que Jarvis parle, seul le mot-cle (seuil releve) peut declencher.
+    /// Pendant que Jarvis parle : le mot-cle (seuil releve) declenche toujours ; si `ecoute_pendant_parole`, ta voix
+    /// par-dessus la sienne aussi (DebutParole, Partiel, FinParole, Transcription).
     pub fn jarvis_parle(&self, oui: bool) {
         self.i.parle.store(oui, SeqCst);
     }

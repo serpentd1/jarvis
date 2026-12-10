@@ -17,6 +17,33 @@ pub struct Reponse {
     pub suivi: bool,
     /// Ce qu'il reste a dire apres les phrases deja donnees en direct (None = tout).
     pub reste: Option<String>,
+    /// Le `{"fin":true}` du flux a vraiment ete recu (faux : reponse coupee ou flux casse en route).
+    pub fin_recue: bool,
+}
+
+/// Ce que la barre sait d'une reponse coupee par l'utilisateur (champs ajoutes a POST /cerveau, seulement apres une coupure).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ContexteCoupure {
+    /// La demande dont la reponse a ete coupee.
+    pub question_coupee: String,
+    /// Le texte a redire si l'utilisateur accepte la reprise : la phrase en cours au moment de la coupure, depuis son
+    /// debut, puis toutes les phrases suivantes deja recues.
+    pub reprise_depuis: String,
+    /// Le `{"fin":true}` de la reponse coupee a ete recu avant l'annulation.
+    pub pas_dit_complet: bool,
+}
+
+/// Le JSON de POST /cerveau. `coupe` / `pas_dit` : ce qui a ete dit et pas dit (vide = pas de coupure) ; `contexte`
+/// n'ajoute `question_coupee`, `reprise_depuis` et `pas_dit_complet` qu'apres une coupure.
+pub fn corps_cerveau(texte: &str, source: &str, coupe: &str, pas_dit: &str, contexte: Option<&ContexteCoupure>, reglages: Value) -> Value {
+    let mut corps = json!({"texte": texte, "source": source, "coupe": coupe,
+        "pas_dit": if coupe.is_empty() { "" } else { pas_dit }, "reglages": reglages});
+    if let Some(c) = contexte {
+        corps["question_coupee"] = json!(c.question_coupee);
+        corps["reprise_depuis"] = json!(c.reprise_depuis);
+        corps["pas_dit_complet"] = json!(c.pas_dit_complet);
+    }
+    corps
 }
 
 /// Permet de couper une reponse en cours (la barre arrete alors l'IA).
@@ -60,10 +87,11 @@ impl Cerveau {
         source: &str,
         coupe: &str,
         pas_dit: &str,
+        contexte: Option<&ContexteCoupure>,
         annulable: &Annulable,
         sur_phrase: &mut dyn FnMut(String),
     ) -> Reponse {
-        if let Some(r) = self.par_la_barre(texte, source, coupe, pas_dit, annulable, sur_phrase) {
+        if let Some(r) = self.par_la_barre(texte, source, coupe, pas_dit, contexte, annulable, sur_phrase) {
             return r;
         }
         if annulable.coupe() {
@@ -76,6 +104,7 @@ impl Cerveau {
                     texte: j["reponse"].as_str().unwrap_or("").to_string(),
                     suivi: j["attend_confirmation"].as_bool().unwrap_or(false),
                     reste: None,
+                    fin_recue: true,
                 }
             }
             _ => Reponse { texte: "Oups, j'ai eu un bug. Tu peux répéter ?".into(), ..Default::default() },
@@ -88,6 +117,7 @@ impl Cerveau {
         source: &str,
         coupe: &str,
         pas_dit: &str,
+        contexte: Option<&ContexteCoupure>,
         annulable: &Annulable,
         sur_phrase: &mut dyn FnMut(String),
     ) -> Option<Reponse> {
@@ -98,10 +128,9 @@ impl Cerveau {
         reglages["nom"] = json!(self.cfg.txt("general", "nom"));
         reglages["consigne"] = json!(self.cfg.prompt_systeme());
         reglages["modele_api"] = json!(self.cfg.txt("conversation", "modele"));
-        let corps = json!({"texte": texte, "source": source, "coupe": coupe,
-            "pas_dit": if coupe.is_empty() { "" } else { pas_dit }, "reglages": reglages});
+        let corps = corps_cerveau(texte, source, coupe, pas_dit, contexte, reglages);
         let mut dites: Vec<String> = Vec::new();
-        let fin_coupee = |dites: &[String]| Reponse { texte: dites.join(" "), suivi: false, reste: Some(String::new()) };
+        let fin_coupee = |dites: &[String]| Reponse { texte: dites.join(" "), suivi: false, reste: Some(String::new()), fin_recue: false };
         let mut flux = match http::ouvrir(
             "POST",
             self.cfg.port_barre(),
@@ -139,6 +168,7 @@ impl Cerveau {
                             texte: d["reponse"].as_str().unwrap_or("").to_string(),
                             suivi: d["suivi"].as_bool().unwrap_or(false),
                             reste: Some(d["reste"].as_str().unwrap_or("").to_string()),
+                            fin_recue: true,
                         };
                     }
                 }
@@ -154,5 +184,28 @@ impl Cerveau {
         };
         *annulable.flux.lock().unwrap() = None;
         Some(resultat)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn corps_sans_coupure_ni_champs_de_reprise() {
+        let c = corps_cerveau("quelle heure", "voix", "", "ignore", None, json!({}));
+        assert_eq!(c["pas_dit"], "");
+        assert!(c.get("question_coupee").is_none() && c.get("reprise_depuis").is_none() && c.get("pas_dit_complet").is_none());
+    }
+
+    #[test]
+    fn corps_apres_coupure_garde_coupe_et_pas_dit_et_ajoute_le_contexte() {
+        let ctx = ContexteCoupure { question_coupee: "raconte une blague".into(), reprise_depuis: "Alors voilà. La suite.".into(), pas_dit_complet: true };
+        let c = corps_cerveau("attends non", "voix", "Alors", "voilà La suite", Some(&ctx), json!({"nom": "Jarvis"}));
+        assert_eq!((c["coupe"].as_str(), c["pas_dit"].as_str()), (Some("Alors"), Some("voilà La suite")));
+        assert_eq!(c["question_coupee"], "raconte une blague");
+        assert_eq!(c["reprise_depuis"], "Alors voilà. La suite.");
+        assert_eq!(c["pas_dit_complet"], true);
+        assert_eq!(c["reglages"]["nom"], "Jarvis");
     }
 }

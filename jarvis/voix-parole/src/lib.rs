@@ -72,6 +72,8 @@ pub enum EvenementParole {
     Fin,
     /// `stop()` a coupe la parole.
     Interrompu,
+    /// Un `dire` vient d'etre joue en entier (un par appel de `dire` qui a produit du son, dans l'ordre).
+    PhraseLue,
     Erreur(String),
 }
 
@@ -320,6 +322,7 @@ impl Inner {
     /// Un travail `dire` est fini cote synthese ; `marque` = le son est envoye, on attend qu'il soit joue.
     fn fin_synthese(&self, gen: u64, avec_son: bool) {
         let mut fin = false;
+        let mut lue_sans_son = false;
         {
             let mut e = self.etat.lock().unwrap();
             if gen != self.gen() {
@@ -333,11 +336,16 @@ impl Inner {
                 self.dernier_id.store(id, Ordering::SeqCst);
             } else {
                 e.en_attente = e.en_attente.saturating_sub(1);
+                lue_sans_son = true;
                 if e.en_attente == 0 && e.parle {
                     e.parle = false;
                     fin = true;
                 }
             }
+        }
+        if lue_sans_son {
+            // phrase sans aucun son : elle compte quand meme comme lue, pour que le compteur de l'orchestre ne prenne pas de retard
+            self.evenement(EvenementParole::PhraseLue);
         }
         if fin {
             self.evenement(EvenementParole::Fin);
@@ -357,6 +365,7 @@ impl Inner {
                 fin = true;
             }
         }
+        self.evenement(EvenementParole::PhraseLue);
         if fin {
             self.evenement(EvenementParole::Fin);
         }
@@ -556,6 +565,7 @@ impl Parole {
             e.parle = false;
             e.marques.clear();
             self.inner.lecteur.partage.vider();
+            self.inner.lecteur.partage.regler_gain(1.0); // la prochaine phrase repart au volume normal
             etait
         };
         if etait {
@@ -567,6 +577,12 @@ impl Parole {
     pub fn parle(&self) -> bool {
         let e = self.inner.etat.lock().unwrap();
         e.parle || e.en_attente > 0
+    }
+
+    /// Baisse (ou remet) la voix EN COURS de lecture, tout de suite et sans clic (rampe de ~50 ms) : `facteur` 1,0 =
+    /// volume normal, 0,3 = 30 %. Touche le son deja en file, pas seulement la phrase suivante. `stop()` le remet a 1,0.
+    pub fn attenuer(&self, facteur: f32) {
+        self.inner.lecteur.partage.regler_gain(facteur);
     }
 
     /// Joue un son (sans passer par la file de synthese).

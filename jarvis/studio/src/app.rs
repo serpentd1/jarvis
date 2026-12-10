@@ -319,6 +319,16 @@ impl App {
         self.sauver_conversations();
     }
 
+    /// `--envoyer "<texte>"` (lancé par la barre) : nouvelle conversation, puis le message part tout de suite.
+    pub fn envoyer_au_demarrage(&mut self, ctx: &egui::Context, texte: &str) {
+        let texte = texte.trim();
+        if texte.is_empty() {
+            return;
+        }
+        self.nouvelle_conversation();
+        self.demarrer(ctx, Some(texte.to_string()), None);
+    }
+
     pub fn supprimer_conversation(&mut self, id: u64) {
         if self.generation.as_ref().is_some_and(|g| g.conv == id) {
             self.arreter();

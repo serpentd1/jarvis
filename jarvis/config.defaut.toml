@@ -39,10 +39,18 @@ volume_conversation = 350
 ding = true
 # Dire « Hey Jarvis » pendant qu'il parle le coupe.
 interrompre = true
-# Couper Jarvis en lui parlant, sans dire « Hey Jarvis ». Avec un casque (mode_casque = true), 2 ou 3 mots
-# suffisent. Sans casque (enceinte), seuls les mots d'arrêt le coupent : « stop », « arrête », « tais-toi »,
-# « c'est bon », « ça suffit », « chut », « merci c'est tout »… et la conversation s'arrête.
+# Couper la parole à Jarvis en lui parlant, sans dire « Hey Jarvis » (avec un casque OU avec des enceintes).
+# Dès qu'il entend de vrais mots par-dessus sa voix, il baisse le son ; au bout de « mots_pour_couper » mots il se
+# tait, écoute ta phrase en entier et y répond (il sait où il s'est arrêté). Un mot d'arrêt (« stop », « tais-toi »,
+# « c'est bon », « chut »…) le coupe dès le premier mot et la conversation s'arrête. Si ce n'était qu'un bruit,
+# une toux ou un « hum », il remet le son et continue. Avec des enceintes, ce qu'il dit lui-même est ignoré ;
+# parle un peu plus fort que sa voix si besoin.
 couper_en_parlant = true
+# Combien de vrais mots (hors « euh », « hum »… et hors écho de sa propre voix) il lui faut pour se taire : 1 à 6.
+mots_pour_couper = 2
+# Baisser tout de suite sa voix (à 30 %) dès le premier vrai mot entendu par-dessus, avant même de se taire.
+# false = il continue à pleine voix jusqu'à ce qu'il ait entendu assez de mots.
+baisser_le_son = true
 
 [transcription]
 # "large-v3-turbo" (Whisper, rapide et fiable, même sur les noms d'applis), "parakeet" (~700 Mo),
@@ -108,9 +116,10 @@ delai_repli_s = 13
 # bolt-e4b : le plus rapide mais il ÉCRIT les commandes au lieu de les faire.
 modele = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 # Le prompt système (la façon dont l'IA parle) est dans prompt-systeme.txt, à côté de ce fichier.
-# Mode casque : le micro n'entend pas les haut-parleurs, donc pas d'annulation d'écho.
+# Mode casque : le micro n'entend pas les haut-parleurs, donc pas d'annulation d'écho. Au casque, il baisse la voix
+# dès qu'il t'entend et un seul vrai mot par-dessus suffit à le couper (avec des enceintes : micro.mots_pour_couper).
 mode_casque = false
-# Te couper la parole : il faut que ta voix dure au moins ce temps (secondes) pendant qu'il parle.
+# Réservé (pas encore lu par JarvisVoix) : durée de voix pour te couper la parole. Elle est fixée à 0,24 s.
 couper_apres = 0.3
 # Pendant qu'il parle, le détecteur de voix est plus exigeant (0 à 1) pour ne pas réagir à son propre écho.
 # Monte-le (0.9) s'il se coupe tout seul, baisse-le (0.7) s'il a du mal à t'entendre.

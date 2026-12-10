@@ -30,6 +30,14 @@ pub struct ConfigEcoute {
     pub volume_min_conversation: f32,
     /// N'ouvre jamais le micro (tests : on injecte des fichiers WAV).
     pub sans_micro: bool,
+    /// Ecoute ta voix PAR-DESSUS celle de Jarvis (casque ou enceintes) : debut de parole, transcriptions partielles
+    /// et phrase complete, sans « Hey Jarvis ». Faux = seul le mot-cle declenche pendant qu'il parle.
+    pub ecoute_pendant_parole: bool,
+    /// Seuil de voix (Silero) pour entendre quelqu'un par-dessus Jarvis (plus haut qu'au repos : l'echo de ses
+    /// propres enceintes ressemble a de la voix).
+    pub seuil_voix_pendant: f32,
+    /// Niveau (RMS int16) minimal de ta voix par-dessus celle de Jarvis.
+    pub volume_min_parole: f32,
 }
 
 impl Default for ConfigEcoute {
@@ -48,6 +56,9 @@ impl Default for ConfigEcoute {
             volume_min: 150.0,
             volume_min_conversation: 350.0,
             sans_micro: false,
+            ecoute_pendant_parole: false,
+            seuil_voix_pendant: 0.85,
+            volume_min_parole: 350.0,
         }
     }
 }
@@ -59,6 +70,8 @@ pub enum EvenementEcoute {
     DebutParole,
     FinParole,
     Transcription { texte: String, audio_ms: u32, calcul_ms: u32 },
+    /// Transcription provisoire de ce que tu dis par-dessus Jarvis (depuis le premier mot, toutes les ~300 ms).
+    Partiel { texte: String },
     RienEntendu,
     Erreur(String),
 }

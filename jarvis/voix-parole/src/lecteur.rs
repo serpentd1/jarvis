@@ -47,6 +47,22 @@ pub struct Partage {
     ref_file: Mutex<Vec<f32>>,
     pub latence_ms: AtomicU32,
     pub freq_peripherique: AtomicU32,
+    /// Gain cible applique a la sortie, en direct (f32 en bits ; 1,0 = normal).
+    gain_cible: AtomicU32,
+}
+
+/// Duree de la rampe du gain (evite le clic d'un changement de volume brutal).
+const RAMPE_GAIN_S: f32 = 0.05;
+
+/// Un pas de rampe : rapproche `courant` de `cible` de `pas` au plus.
+pub fn pas_de_gain(courant: f32, cible: f32, pas: f32) -> f32 {
+    if (cible - courant).abs() <= pas {
+        cible
+    } else if cible > courant {
+        courant + pas
+    } else {
+        courant - pas
+    }
 }
 
 impl Partage {
@@ -55,6 +71,16 @@ impl Partage {
         let mut t = self.tampon.lock().unwrap();
         t.lus = t.ecrits;
         t.file.clear();
+    }
+
+    /// Volume relatif voulu pour ce qui sort des haut-parleurs (borne a 0..1).
+    pub fn regler_gain(&self, facteur: f32) {
+        let f = if facteur.is_finite() { facteur.clamp(0.0, 1.0) } else { 1.0 };
+        self.gain_cible.store(f.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.gain_cible.load(Ordering::Relaxed))
     }
 
     pub fn reste(&self) -> usize {
@@ -88,6 +114,7 @@ impl Lecteur {
             ref_file: Mutex::new(Vec::new()),
             latence_ms: AtomicU32::new(0),
             freq_peripherique: AtomicU32::new(0),
+            gain_cible: AtomicU32::new(1.0f32.to_bits()),
         });
         let (tx, rx) = mpsc::channel();
         let p = partage.clone();
@@ -167,6 +194,8 @@ where
 {
     let p = p.clone();
     let silence = T::from_sample(0.0f32);
+    let pas = 1.0 / (RAMPE_GAIN_S * config.sample_rate.0 as f32).max(1.0);
+    let mut gain = p.gain();
     d.build_output_stream(
         config,
         move |data: &mut [T], info: &cpal::OutputCallbackInfo| {
@@ -177,12 +206,15 @@ where
             let ref_on = p.ref_active.load(Ordering::Relaxed);
             let mut t = p.tampon.lock().unwrap();
             let mut copie: Vec<f32> = Vec::new();
+            let cible = p.gain();
             for trame in data.chunks_mut(canaux) {
                 let v = t.file.pop_front();
                 if v.is_some() {
                     t.lus += 1;
                 }
-                let v = v.unwrap_or(0.0);
+                gain = pas_de_gain(gain, cible, pas);
+                // le gain est applique AVANT la copie de reference : l'anti-echo recoit ce qui sort vraiment
+                let v = v.unwrap_or(0.0) * gain;
                 let s = T::from_sample(v.clamp(-1.0, 1.0));
                 for c in trame.iter_mut() {
                     *c = s;
@@ -335,5 +367,26 @@ fn assurer(
             evt(Evt::Erreur(e));
             false
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn la_rampe_de_gain_est_douce_et_arrive_a_la_cible() {
+        let pas = 1.0 / (RAMPE_GAIN_S * 48000.0);
+        let (mut g, mut n) = (1.0f32, 0);
+        while g != 0.3 {
+            let suivant = pas_de_gain(g, 0.3, pas);
+            assert!((suivant - g).abs() <= pas + f32::EPSILON, "saut trop brusque");
+            g = suivant;
+            n += 1;
+            assert!(n < 5000, "n'arrive jamais");
+        }
+        assert!(n > 1000, "rampe trop courte : {n} echantillons"); // ~50 ms a 48 kHz
+        assert_eq!(pas_de_gain(0.3, 0.3, pas), 0.3);
+        assert!(pas_de_gain(0.3, 1.0, pas) > 0.3);
     }
 }

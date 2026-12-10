@@ -80,6 +80,8 @@ pub const A_MEM_ALL: u8 = 61;
 pub const A_MEM_RENAME: u8 = 62;
 pub const A_MEM_TYPE: u8 = 63;
 pub const A_MEM_SEARCH_CLEAR: u8 = 64;
+/// Ouvre (ou ramène devant) l'appli Jarvis Studio.
+pub const A_OPEN_STUDIO: u8 = 65;
 /// IleN : vue (n = View), devoir choisi, devoir fait, mail choisi, minuteur +n s, pause/suppression minuteur n, note choisie.
 pub const N_VIEW: u8 = 1;
 pub const N_HW: u8 = 2;
@@ -274,6 +276,8 @@ pub enum View {
     Today = 24,
     /// Imprimante 3D : caméra, avancement, températures, pause / arrêt / lumière.
     Printer = 25,
+    /// Jarvis Studio : un bouton qui ouvre l'appli.
+    Studio = 26,
 }
 
 impl View {
@@ -304,6 +308,7 @@ impl View {
             23 => View::History,
             24 => View::Today,
             25 => View::Printer,
+            26 => View::Studio,
             _ => View::Main,
         }
     }
@@ -386,10 +391,11 @@ pub enum Tab {
     History,
     Today,
     Printer,
+    Studio,
 }
 
 impl Tab {
-    pub const ALL: [Tab; 24] = [Tab::Home, Tab::Jarvis, Tab::Music, Tab::Discord, Tab::Timers, Tab::Dnd, Tab::Notifs, Tab::Clips, Tab::School, Tab::Calendar, Tab::Mails, Tab::Phone, Tab::Tasks, Tab::Reminders, Tab::Habits, Tab::Routines, Tab::Memory, Tab::Pc, Tab::Batteries, Tab::JSettings, Tab::Accounts, Tab::History, Tab::Today, Tab::Printer];
+    pub const ALL: [Tab; 25] = [Tab::Home, Tab::Jarvis, Tab::Music, Tab::Discord, Tab::Timers, Tab::Dnd, Tab::Notifs, Tab::Clips, Tab::School, Tab::Calendar, Tab::Mails, Tab::Phone, Tab::Tasks, Tab::Reminders, Tab::Habits, Tab::Routines, Tab::Memory, Tab::Pc, Tab::Batteries, Tab::JSettings, Tab::Accounts, Tab::History, Tab::Today, Tab::Printer, Tab::Studio];
     pub fn view(self) -> View {
         match self {
             Tab::Home => View::Main,
@@ -416,6 +422,7 @@ impl Tab {
             Tab::History => View::History,
             Tab::Today => View::Today,
             Tab::Printer => View::Printer,
+            Tab::Studio => View::Studio,
         }
     }
     /// Onglet qui correspond à une page (les pages Devoirs / Notes vont avec « Pronote »).
@@ -445,6 +452,7 @@ impl Tab {
             View::History => Tab::History,
             View::Today => Tab::Today,
             View::Printer => Tab::Printer,
+            View::Studio => Tab::Studio,
         }
     }
     pub fn label(self) -> &'static str {
@@ -473,6 +481,7 @@ impl Tab {
             Tab::History => "HISTORIQUE",
             Tab::Today => "AUJOURD'HUI",
             Tab::Printer => "IMPRIMANTE",
+            Tab::Studio => "STUDIO",
         }
     }
 }
@@ -498,6 +507,7 @@ pub fn tabs(c: &IleCfg) -> Vec<Tab> {
         (c.t_memory, c.ot_memory, Tab::Memory),
         (c.t_pc, c.ot_pc, Tab::Pc),
         (c.t_batteries, c.ot_batteries, Tab::Batteries),
+        (c.t_studio, c.ot_studio, Tab::Studio),
     ]
     .into_iter()
     .enumerate()

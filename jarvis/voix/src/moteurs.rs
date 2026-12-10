@@ -11,6 +11,8 @@ pub enum Evt {
     DebutParole,
     FinParole,
     Transcription { texte: String, audio_ms: u32, calcul_ms: u32 },
+    /// Transcription provisoire de ce que tu dis par-dessus Jarvis (depuis ton premier mot).
+    Partiel(String),
     RienEntendu,
     Erreur(String),
 }
@@ -20,6 +22,8 @@ pub enum EvtParole {
     Debut,
     Fin,
     Interrompu,
+    /// Une phrase (un `dire`) vient d'etre jouee en entier.
+    PhraseLue,
     Erreur(String),
 }
 
@@ -39,6 +43,10 @@ pub struct ParamsOreilles {
     pub volume_min_conversation: f32,
     /// N'ouvre jamais le micro (tests : JARVIS_SANS_MICRO=1 ; on injecte des WAV).
     pub sans_micro: bool,
+    /// Ecoute ta voix par-dessus celle de Jarvis (micro.couper_en_parlant).
+    pub ecoute_pendant_parole: bool,
+    pub seuil_voix_pendant: f32,
+    pub volume_min_parole: f32,
 }
 
 #[derive(Debug, Clone)]
@@ -76,6 +84,9 @@ pub trait Bouche: Send + Sync {
     /// Vrai tant qu'une phrase est en cours ou en file.
     fn parle(&self) -> bool;
     fn ding(&self);
+    /// Volume RELATIF de la lecture en cours (1,0 = normal, 0,3 = baisse a 30 %), applique tout de suite au son deja
+    /// en file ; `stop()` le remet a 1,0.
+    fn volume_relatif(&self, _facteur: f32) {}
     /// Ouvre la connexion de la voix en ligne a l'avance (des le mot-cle) pour gagner du temps.
     fn prechauffer(&self) {}
     /// Charge la voix locale tout de suite, en arrière-plan (au démarrage), au lieu de la 1re phrase.
@@ -229,6 +240,9 @@ pub mod factices {
             {
                 let mut g = e.0.lock().unwrap();
                 g.parle = !g.file.is_empty();
+            }
+            if !interrompu {
+                rappel(EvtParole::PhraseLue);
             }
             rappel(if interrompu { EvtParole::Interrompu } else { EvtParole::Fin });
         });

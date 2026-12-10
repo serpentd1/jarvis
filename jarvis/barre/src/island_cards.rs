@@ -99,6 +99,7 @@ pub fn glyph(t: Tab) -> char {
         Tab::History => '\u{E81C}',
         Tab::Today => '\u{E8BF}',
         Tab::Printer => '\u{E749}',
+        Tab::Studio => '\u{E8A7}',
     }
 }
 
@@ -266,6 +267,11 @@ pub fn icon_drawn(c: &mut Ctx, t: Tab, cx: f32, cy: f32, col: Rgba) {
             c.line(cx - 8.0, cy - 3.5, cx + 8.0, cy - 3.5, lw, col);
             c.rr(cx - 2.0, cy - 3.5, 4.0, 3.5, 1.0, col);
             c.line(cx - 5.0, cy + 4.5, cx + 5.0, cy + 4.5, lw, col);
+        }
+        Tab::Studio => {
+            // petit écran avec un point de lecture
+            c.rr_stroke(cx - 8.0, cy - 6.0, 16.0, 12.0, 3.0, col, lw);
+            c.rr(cx - 2.0, cy - 2.5, 5.0, 5.0, 1.5, col);
         }
         Tab::JSettings => {
             for i in 0..8 {

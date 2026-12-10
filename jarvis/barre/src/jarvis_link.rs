@@ -35,6 +35,21 @@ pub fn status() -> Option<(String, bool)> {
     Some((v["etat"].as_str().unwrap_or("repos").to_string(), v["micro"].as_bool().unwrap_or(true)))
 }
 
+/// GET d'une API de Jarvis (réglages…), avec le jeton. Rien si l'IA est coupée.
+pub fn get(path: &str, secs: u64) -> Result<Value, String> {
+    if crate::ia::coupee() {
+        return Err("L'IA est coupée (bouton IA de l'île).".to_string());
+    }
+    avec_jeton(agent(secs).get(&format!("{BASE}{path}")))
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Transport(_) => "Jarvis ne répond pas.".to_string(),
+            e => crate::accounts::http_err(e),
+        })?
+        .into_json::<Value>()
+        .map_err(|e| e.to_string())
+}
+
 pub fn post(path: &str, body: Value, secs: u64) -> Result<Value, String> {
     // IA coupée : aucune requête vers Jarvis (sauf pour l'éteindre)
     if crate::ia::coupee() && path != "/quitter" {

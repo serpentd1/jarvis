@@ -312,7 +312,7 @@ fn demander(ctx: &Arc<Contexte>, d: &Value) -> Rep {
             Err(_) => (200, json!({"ok": false, "reponse": "Je n'ai pas de réponse pour l'instant."})),
         };
     }
-    let rep = ctx.cerveau.repondre(&texte, &source, "", "", &Annulable::default(), &mut |_| {});
+    let rep = ctx.cerveau.repondre(&texte, &source, "", "", None, &Annulable::default(), &mut |_| {});
     let texte_rep = rep.texte.clone();
     if ctx.cfg.oui("annonces", "lire_reponses_ile") {
         let _ = ctx.tx.send(Msg::Dire(texte_rep.clone()));

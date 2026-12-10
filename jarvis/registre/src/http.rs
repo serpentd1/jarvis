@@ -19,6 +19,7 @@ pub fn requete(methode: &str, port: u16, chemin: &str, corps: Option<&Value>, en
     for (k, v) in en_tetes {
         tete.push_str(&format!("{k}: {v}\r\n"));
     }
+    tete.push_str(&entete_jeton(en_tetes, crate::jeton::lire().as_deref()));
     if let Some(c) = &corps {
         tete.push_str(&format!("Content-Type: application/json\r\nContent-Length: {}\r\n", c.len()));
     } else if methode == "POST" {
@@ -42,6 +43,27 @@ pub fn requete(methode: &str, port: u16, chemin: &str, corps: Option<&Value>, en
     let corps = &brut[coupure + 4..];
     let corps = if chunked { decoder_chunked(corps) } else { corps.to_vec() };
     Ok((code, serde_json::from_slice(&corps).unwrap_or(Value::Null)))
+}
+
+/// La ligne d'en-tete `X-Jarvis-Jeton` du jeton des API locales (47801 voix, 47802 barre), sauf si l'appelant en a deja
+/// fourni un (le Python de secours a le sien) ou s'il n'y a pas de fichier jeton.
+fn entete_jeton(en_tetes: &[(&str, &str)], jeton: Option<&str>) -> String {
+    if en_tetes.iter().any(|(k, _)| k.eq_ignore_ascii_case(crate::jeton::ENTETE)) {
+        return String::new();
+    }
+    jeton.map(|j| format!("{}: {}\r\n", crate::jeton::ENTETE, j)).unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn le_jeton_est_ajoute_sauf_si_fourni() {
+        assert_eq!(entete_jeton(&[], Some("abc")), "X-Jarvis-Jeton: abc\r\n");
+        assert_eq!(entete_jeton(&[("x-jarvis-jeton", "autre")], Some("abc")), "");
+        assert_eq!(entete_jeton(&[], None), "");
+    }
 }
 
 fn decoder_chunked(mut b: &[u8]) -> Vec<u8> {

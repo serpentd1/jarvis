@@ -97,10 +97,10 @@ def _ouvrir_application():
     """Déplie l'île Givre en grand : c'est l'appli de Jarvis (tâches, rappels, mémoire…)."""
     import json
     import urllib.request
-    from . import config
+    from . import config, jeton
     url = config.charger()["givre"]["url"].rstrip("/") + "/ouvrir"
     requete = urllib.request.Request(url, data=json.dumps({"quoi": "grande"}).encode(), method="POST",
-                                     headers={"Content-Type": "application/json"})
+                                     headers={"Content-Type": "application/json", **jeton.entetes()})
     try:
         urllib.request.urlopen(requete, timeout=3).close()
     except OSError:

@@ -325,6 +325,9 @@ pub struct IleCfg {
     pub ot_batteries: f32,
     pub t_jsettings: bool,
     pub ot_jsettings: f32,
+    /// Onglet « Studio » : ouvre l'appli Jarvis Studio.
+    pub t_studio: bool,
+    pub ot_studio: f32,
     /// Mode de l'île : 0 normale, 1 grande (dépliée)
     pub grande: usize,
     /// Cacher les onglets sans contenu (Discord sans message, téléphone jamais relié…).
@@ -611,6 +614,8 @@ impl Default for IleCfg {
             ot_batteries: 18.0,
             t_jsettings: false,
             ot_jsettings: 19.0,
+            t_studio: true,
+            ot_studio: 20.0,
             grande: 0,
             hide_empty_tabs: true,
             tabs_v: 2,

@@ -1,11 +1,13 @@
 //! Adaptateurs vers les vraies bibliotheques : `voix-ecoute` (feature `ecoute-reelle`) et `voix-parole`
-//! (feature `parole-reelle`). Seule l'ecoute est branchee pour l'instant ; la parole reste a ecrire quand
-//! `voix-parole` sera finie (l'API annoncee est reprise en commentaire plus bas).
+//! (feature `parole-reelle`).
 //!
-//! Comportement de voix-ecoute (lu dans son code) : apres « Hey Jarvis » elle enregistre toute seule la phrase,
-//! puis emet DebutParole / FinParole / Transcription (ou RienEntendu). Pendant que Jarvis parle
-//! (`jarvis_parle(true)`) seul le mot-cle (seuil releve) declenche : pas de DebutParole ni de transcription
-//! par ta voix, donc pas de coupure par la voix ni par un mot d'arret, seulement par « Hey Jarvis ».
+//! Comportement de voix-ecoute : apres « Hey Jarvis » elle enregistre toute seule la phrase, puis emet
+//! DebutParole / FinParole / Transcription (ou RienEntendu). Pendant que Jarvis parle (`jarvis_parle(true)`) :
+//! - le mot-cle (seuil releve) declenche toujours ;
+//! - si `ecoute_pendant_parole` (micro.couper_en_parlant), ta voix par-dessus la sienne (VAD strict, volume au-dessus
+//!   de l'echo) emet DebutParole, des `Partiel` (transcription provisoire toutes les ~300 ms), FinParole, puis la
+//!   Transcription complete de l'enonce ENTIER. C'est l'orchestration (`orchestre.rs`) qui decide de baisser la
+//!   voix, de la couper ou de continuer (casque ou enceintes : les mots entendus sont compares a ce que Jarvis dit).
 
 use std::path::Path;
 
@@ -64,6 +66,9 @@ mod ecoute {
             volume_min: p.volume_min,
             volume_min_conversation: p.volume_min_conversation,
             sans_micro: p.sans_micro,
+            ecoute_pendant_parole: p.ecoute_pendant_parole,
+            seuil_voix_pendant: p.seuil_voix_pendant,
+            volume_min_parole: p.volume_min_parole,
         };
         let e = voix_ecoute::Ecoute::demarrer(cfg, move |ev| {
             rappel(match ev {
@@ -71,6 +76,7 @@ mod ecoute {
                 E::DebutParole => Evt::DebutParole,
                 E::FinParole => Evt::FinParole,
                 E::Transcription { texte, audio_ms, calcul_ms } => Evt::Transcription { texte, audio_ms, calcul_ms },
+                E::Partiel { texte } => Evt::Partiel(texte),
                 E::RienEntendu => Evt::RienEntendu,
                 E::Erreur(m) => Evt::Erreur(m),
             })
@@ -119,6 +125,9 @@ mod parole {
         fn ding(&self) {
             self.0.son(voix_parole::Son::Ding);
         }
+        fn volume_relatif(&self, facteur: f32) {
+            self.0.attenuer(facteur);
+        }
         fn prechauffer(&self) {
             self.0.prechauffer();
         }
@@ -141,6 +150,7 @@ mod parole {
                 E::Debut => EvtParole::Debut,
                 E::Fin => EvtParole::Fin,
                 E::Interrompu => EvtParole::Interrompu,
+                E::PhraseLue => EvtParole::PhraseLue,
                 E::Erreur(m) => EvtParole::Erreur(m),
             })
         })?;

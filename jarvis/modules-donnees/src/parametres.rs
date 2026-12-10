@@ -19,13 +19,17 @@ use std::time::Duration;
 const AUCUNE_IA: &str = "Aucune IA ne répond. Ouvre LM Studio, ou ajoute une clé gratuite : clic droit sur la barre, Paramètres, IA.";
 
 /// (section, clé, type, libellé) : ce que la grande application peut modifier
-pub const REGLAGES: [(&str, &str, &str, &str); 18] = [
+pub const REGLAGES: [(&str, &str, &str, &str); 22] = [
     ("transcription", "modele", "choix", "Transcription de ta voix"),
     ("micro", "seuil_activation", "nombre", "Sensibilité du « Hey Jarvis » (petit = réagit plus facilement)"),
     ("micro", "conversation", "nombre", "Écoute après sa réponse (secondes, 0 = non)"),
     ("micro", "silence_fin", "nombre", "Silence qui termine ta phrase (secondes)"),
     ("micro", "ding", "booleen", "Petit « ding » quand il écoute"),
     ("micro", "appareil", "choix", "Micro de Jarvis"),
+    ("micro", "couper_en_parlant", "booleen", "Couper la parole à Jarvis en parlant"),
+    ("micro", "mots_pour_couper", "nombre", "Mots pour couper la parole (1 à 6)"),
+    ("micro", "baisser_le_son", "booleen", "Baisser sa voix quand je lui coupe la parole"),
+    ("micro", "interrompre", "booleen", "« Hey Jarvis » coupe la parole"),
     ("voix", "sortie", "texte", "Sortie du son de Jarvis (morceau du nom, ex. JBL ; vide = Windows)"),
     ("conversation", "delai_sortie_ms", "nombre", "Retard de l'enceinte pour l'anti-écho (ms, 0 = automatique)"),
     ("voix", "lenteur", "nombre", "Lenteur de la voix (1 = normal)"),
@@ -401,7 +405,7 @@ mod tests {
         assert_eq!(g["voix"]["actuelle"], "");
         assert_eq!(g["demarrage_windows"], false);
         assert_eq!(g["maj"], json!({"message": "", "disponible": false}));
-        assert_eq!(g["reglages"].as_array().unwrap().len(), 18);
+        assert_eq!(g["reglages"].as_array().unwrap().len(), 22);
         assert_eq!(g["reglages"][0], json!({"section": "transcription", "cle": "modele", "type": "choix", "libelle": "Transcription de ta voix", "valeur": "large-v3-turbo",
             "choix": [{"valeur": "francais", "titre": "Whisper français"}, {"valeur": "parakeet", "titre": "Parakeet"}, {"valeur": "large-v3-turbo", "titre": "Whisper"}]}));
         assert_eq!(g["reglages"][5]["choix"], json!([{"valeur": "", "titre": "Celui de Windows"}]));

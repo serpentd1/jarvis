@@ -492,3 +492,107 @@ fn ligne(c: &mut Ctx, r: &R, l: &L, x0: f32, x1: f32, y: f32) {
         c.text_r(Wt::Semibold, 12.5, x - 8.0, y + 23.0, if editing { t.accent } else { t.fg2 }, &vv);
     }
 }
+
+// ───────────────────────── catalogue pour la recherche à la voix ─────────────────────────
+
+/// Tous les réglages de la barre (hors ceux de Python, servis par /api/parametres), avec leur valeur lisible,
+/// pour la recherche à la voix (reglage_voix.rs). Même pages, mêmes libellés que la fenêtre Paramètres.
+pub fn entrees(cfg: &crate::config::Config, info: &settings::Info) -> Vec<crate::reglage_voix::Entree> {
+    use crate::reglage_voix::{Entree, Genre, est_secret};
+    let mut out: Vec<Entree> = Vec::new();
+    let mut ile = cfg.ile.clone();
+    let opts = crate::ile_settings::opts();
+    let nouvelle = |page: &str, section: &str, libelle: &str, cle: String, genre: Genre, valeur: String, modifiable: bool, secret: bool| Entree {
+        page: page.into(),
+        section: section.into(),
+        libelle: libelle.trim().into(),
+        cle,
+        genre,
+        valeur,
+        secret: secret || est_secret(libelle, ""),
+        modifiable,
+    };
+    for pg in PAGES.iter() {
+        let plusieurs = pg.src.len() > 1;
+        for s in pg.src {
+            match s {
+                Src::Ile(t) => {
+                    let sec = if plusieurs { crate::ile_settings::TABS.get(*t).copied().unwrap_or("") } else { "" };
+                    for (i, o) in opts.iter().enumerate().filter(|(_, o)| o.tab == *t) {
+                        let valeur = crate::ile_settings::val_txt(o, &mut ile);
+                        let genre = match &o.k {
+                            crate::ile_settings::K::B(f) => Genre::Bool(*f(&mut ile)),
+                            crate::ile_settings::K::N(f, min, max, _, unite) => {
+                                let (echelle, u) = if *unite == "%" { (100.0, "%") } else { (1.0, *unite) };
+                                Genre::Nombre { val: *f(&mut ile) as f64, min: Some(*min as f64), max: Some(*max as f64), echelle, unite: u.into() }
+                            }
+                            crate::ile_settings::K::C(f, list) => Genre::Choix { liste: list.iter().enumerate().map(|(j, n)| (j.to_string(), n.to_string())).collect(), actuel: f(&mut ile).to_string() },
+                        };
+                        out.push(nouvelle(pg.nom, sec, o.label, format!("ile:{i}"), genre, valeur, true, false));
+                    }
+                }
+                Src::Par(_) | Src::ParF(..) => {
+                    let mut lignes: Vec<(usize, usize, settings::K, Option<F>, String)> = Vec::new();
+                    let mut sec = String::new();
+                    match s {
+                        Src::Par(sp) => lignes.extend(settings::lignes(*sp, info).into_iter().map(|(i, k, f, l)| (*sp, i, k, f, l))),
+                        Src::ParF(t, fs) => {
+                            sec = t.to_string();
+                            for want in fs.iter() {
+                                'pages: for sp in 0..settings::PAGES.len() {
+                                    for (idx, (k, f, label)) in settings::spec(sp, info).into_iter().enumerate() {
+                                        if f == Some(*want) {
+                                            lignes.push((sp, idx, k, f, label));
+                                            break 'pages;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                    for (sp, idx, k, f, label) in lignes {
+                        let cle = format!("par:{sp}:{idx}");
+                        let Some(f) = f else {
+                            if matches!(k, settings::K::Head) {
+                                sec = label;
+                            }
+                            continue;
+                        };
+                        let secret = matches!(f, F::DcSecret | F::PnPin | F::IaCle);
+                        match k {
+                            settings::K::Toggle => out.push(nouvelle(pg.nom, &sec, &label, cle, Genre::Bool(settings::get_b(cfg, f)), String::new(), true, secret)),
+                            settings::K::Slider(min, max, unit, mul) => {
+                                let g = Genre::Nombre { val: settings::get_f(cfg, f) as f64, min: Some(min as f64), max: Some(max as f64), echelle: mul as f64, unite: unit.trim().into() };
+                                out.push(nouvelle(pg.nom, &sec, &label, cle, g, String::new(), true, secret));
+                            }
+                            settings::K::Seg(opts) => {
+                                let g = Genre::Choix { liste: opts.iter().enumerate().map(|(j, n)| (j.to_string(), n.to_string())).collect(), actuel: settings::get_i(cfg, f).to_string() };
+                                out.push(nouvelle(pg.nom, &sec, &label, cle, g, String::new(), true, secret));
+                            }
+                            settings::K::Text(_) => {
+                                let v = if secret { String::new() } else { settings::get_t(cfg, f) };
+                                out.push(nouvelle(pg.nom, &sec, &label, cle, Genre::Texte, v, false, secret));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                Src::Fond => out.push(nouvelle(pg.nom, "", "Fond d'écran animé (vidéo derrière les icônes)", "fond:actif".into(), Genre::Bool(cfg.fond.actif), String::new(), false, false)),
+                Src::Sections => {}
+                Src::Jarvis => {
+                    let n = "Jarvis et voix";
+                    let b = |l: &str, c: &str, v: bool| nouvelle(n, "", l, c.into(), Genre::Bool(v), String::new(), false, false);
+                    out.push(b("Sons des boutons (verre doux, plus bas après 21 h)", "jarvis:sons", cfg.ile.sons));
+                    out.push(nouvelle(n, "", "Volume des sons", "jarvis:sons_volume".into(), Genre::Nombre { val: cfg.ile.sons_volume as f64, min: Some(0.0), max: Some(1.0), echelle: 100.0, unite: "%".into() }, String::new(), false, false));
+                    out.push(b("Onde au clic et lueur au survol", "jarvis:effets", cfg.ile.effets));
+                    out.push(b("Allumer la voix au démarrage du PC (sinon seulement la barre)", "jarvis:voix_demarrage", cfg.voix_demarrage));
+                    out.push(b("« Quitter Jarvis » arrête aussi LM Studio et décharge son modèle", "jarvis:stop_lmstudio", cfg.stop_lmstudio));
+                    out.push(b("Avec une clé d'API, ne jamais charger l'IA de ce PC", "jarvis:sans_local", cfg.sans_local));
+                    out.push(nouvelle(n, "", "Modèle de l'IA", "jarvis:ia_mode".into(), Genre::Fixe, crate::profils::CHOIX_MODELE.iter().find(|c| c.0 == cfg.ia_mode).map(|c| c.1).unwrap_or("Auto").into(), false, false));
+                }
+            }
+        }
+    }
+    out
+}

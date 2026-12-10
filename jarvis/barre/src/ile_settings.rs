@@ -259,6 +259,8 @@ pub fn opts() -> Vec<Opt> {
         n!(13, "  position", ot_pc, 1.0, 20.0, 1.0, ""),
         b!(13, "Onglet Batteries", t_batteries),
         n!(13, "  position", ot_batteries, 1.0, 20.0, 1.0, ""),
+        b!(13, "Onglet Studio", t_studio),
+        n!(13, "  position", ot_studio, 1.0, 20.0, 1.0, ""),
         // 14 Grande appli
         n!(14, "Largeur de la grande appli", g_largeur, 0.75, 1.3, 0.05, "%"),
         n!(14, "Hauteur de la grande appli", g_hauteur, 0.75, 1.3, 0.05, "%"),

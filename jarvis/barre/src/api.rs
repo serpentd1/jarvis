@@ -56,6 +56,10 @@ pub enum ApiReq {
     Imprimante { action: String },
     /// Jarvis s'éteint (« éteins-toi », menu Quitter) : l'appli entière s'arrête avec lui.
     Quit,
+    /// Catalogue des réglages de la barre pour la recherche à la voix (reglages::entrees), en JSON.
+    ReglagesLister,
+    /// Change un réglage de la barre (clé de reglages::entrees), après confirmation à la voix.
+    ReglageChanger { cle: String, valeur: Value },
 }
 
 /// Lance le serveur. `port` = 0 : arrêté ; changer la valeur le redémarre sur le nouveau port.
@@ -115,6 +119,25 @@ fn reply(mut s: TcpStream, code: u16, body: &str) {
     let _ = s.flush();
 }
 
+/// La demande envoyée par la voix (POST /cerveau). Champs de la reprise après coupure, tous optionnels :
+/// `question_coupee`, `reprise_depuis` (texte à redire si l'utilisateur accepte) et `pas_dit_complet`.
+pub(crate) fn demande_depuis_json(texte: String, j: &Value) -> crate::cerveau::Demande {
+    let txt = |k: &str| j[k].as_str().filter(|c| !c.trim().is_empty()).map(str::to_string);
+    crate::cerveau::Demande {
+        texte,
+        source: j["source"].as_str().unwrap_or("voix").to_string(),
+        coupe: j["coupe"].as_str().filter(|c| !c.is_empty()).map(str::to_string),
+        pas_dit: txt("pas_dit"),
+        question_coupee: txt("question_coupee"),
+        reprise_depuis: txt("reprise_depuis"),
+        pas_dit_complet: j["pas_dit_complet"].as_bool().unwrap_or(false),
+        verdict: None,
+        python: j["python"].as_bool().unwrap_or(true),
+        contexte: None,
+        reglages: crate::cerveau::Reglages::depuis_json(&j["reglages"]),
+    }
+}
+
 /// Le cerveau répond en direct : une ligne JSON par phrase, puis la ligne de fin.
 fn cerveau_flux(mut s: TcpStream, j: &Value) {
     let texte = j["texte"].as_str().unwrap_or("").trim().to_string();
@@ -124,15 +147,7 @@ fn cerveau_flux(mut s: TcpStream, j: &Value) {
     // « chunked » : chaque phrase part tout de suite (sinon le client attend un bloc plein avant de lire)
     let _ = s.set_nodelay(true);
     let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: application/x-ndjson; charset=utf-8\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n");
-    let d = crate::cerveau::Demande {
-        texte,
-        source: j["source"].as_str().unwrap_or("voix").to_string(),
-        coupe: j["coupe"].as_str().filter(|c| !c.is_empty()).map(str::to_string),
-        pas_dit: j["pas_dit"].as_str().filter(|c| !c.trim().is_empty()).map(str::to_string),
-        python: j["python"].as_bool().unwrap_or(true),
-        contexte: None,
-        reglages: crate::cerveau::Reglages::depuis_json(&j["reglages"]),
-    };
+    let d = demande_depuis_json(texte, j);
     // false = la voix a fermé la connexion (on lui a coupé la parole) : le cerveau s'arrête.
     let r = crate::cerveau::repondre(d, &mut |p| ligne(&mut s, &json!({"phrase": p})));
     ligne(&mut s, &json!({"fin": true, "reponse": r.texte, "reste": r.reste, "suivi": r.suivi}));
@@ -320,5 +335,27 @@ mod tests {
         assert!(taille_max("/ia/discuter/") >= 8 * 1024 * 1024);
         assert_eq!(taille_max("/notif"), 64 * 1024);
         assert_eq!(taille_max("/cerveau"), 64 * 1024);
+    }
+}
+
+#[cfg(test)]
+mod tests_cerveau {
+    use serde_json::json;
+
+    #[test]
+    fn champs_de_reprise_lus_dans_post_cerveau() {
+        let j = json!({"texte": "mets de la musique", "coupe": "Demain il fera beau", "pas_dit": "avec du vent", "question_coupee": "Quel temps demain ?",
+                       "reprise_depuis": "Demain il fera beau, avec du vent.", "pas_dit_complet": true, "python": false});
+        let d = super::demande_depuis_json("mets de la musique".into(), &j);
+        assert_eq!(d.coupe.as_deref(), Some("Demain il fera beau"));
+        assert_eq!(d.pas_dit.as_deref(), Some("avec du vent"));
+        assert_eq!(d.question_coupee.as_deref(), Some("Quel temps demain ?"));
+        assert_eq!(d.reprise_depuis.as_deref(), Some("Demain il fera beau, avec du vent."));
+        assert!(d.pas_dit_complet && !d.python);
+        // tous optionnels : l'ancien format de la voix marche toujours
+        let d = super::demande_depuis_json("salut".into(), &json!({"texte": "salut", "coupe": "x", "pas_dit": "y"}));
+        assert_eq!((d.question_coupee, d.reprise_depuis, d.pas_dit_complet, d.python), (None, None, false, true));
+        let d = super::demande_depuis_json("salut".into(), &json!({"question_coupee": "  ", "reprise_depuis": ""}));
+        assert!(d.question_coupee.is_none() && d.reprise_depuis.is_none());
     }
 }
