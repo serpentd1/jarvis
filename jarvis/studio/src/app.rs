@@ -6,7 +6,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use eframe::egui::{self, Align, Color32, Layout, RichText, Stroke};
+use eframe::egui::{self, Align, Color32, FontId, Layout, RichText, Stroke, TextFormat, text::LayoutJob};
 
 use crate::activite::{Emetteur, EvenementActivite, Ligne, Statut};
 use crate::agents;
@@ -1280,10 +1280,12 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                 ui.label(RichText::new("Rien pour l'instant. Ici s'écrit chaque choix du routeur : quel modèle, pourquoi, et les bascules.").color(th.faible).size(12.5));
             }
             for e in journal {
-                ui.horizontal_top(|ui| {
-                    ui.label(RichText::new(&e.heure).monospace().size(11.5).color(th.accent_txt));
-                    ui.add(egui::Label::new(RichText::new(&e.texte).size(12.5)).wrap());
-                });
+                // heure + texte dans UN SEUL texte qui passe à la ligne ; 3 lignes au plus, le complet en infobulle
+                let mut job = LayoutJob::default();
+                job.append(&format!("{} ", e.heure), 0.0, TextFormat { font_id: FontId::monospace(11.5), color: th.accent_txt, ..Default::default() });
+                job.append(&e.texte, 0.0, TextFormat { font_id: FontId::proportional(12.5), color: th.texte, ..Default::default() });
+                texte_abrege(ui, job, &format!("{} {}", e.heure, e.texte), 3);
+                ui.add_space(2.0);
             }
         });
     }
@@ -2089,17 +2091,48 @@ impl App {
         egui::Panel::top("entete").frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 8))).show(root, |ui| {
             self.barre_haut(ui, ctx);
         });
-        egui::Panel::left("gauche")
+        // largeurs des deux colonnes, bornées : liste 180-480, panneau de droite 220-520, le chat garde au moins 360 px
+        let total = root.max_rect().width();
+        let ouvert_droit = self.reglages.panneau_droit && self.reglages.mode_app != "bots";
+        let lg = largeur_gauche_effective(self.reglages.larg_gauche, if ouvert_droit { self.reglages.larg_droite } else { 0.0 }, total);
+        let gauche = egui::Panel::left("gauche")
             .resizable(false)
-            .exact_size(250.0)
+            .exact_size(lg)
             .frame(egui::Frame::new().fill(th.panneau).stroke(Stroke::new(1.0, th.bordure)).inner_margin(egui::Margin::symmetric(10, 4)))
             .show(root, |ui| self.colonne_gauche(ui));
-        let mut ouvert = self.reglages.panneau_droit && self.reglages.mode_app != "bots";
-        egui::Panel::right("droite")
+        let mut ouvert = ouvert_droit;
+        let ld = largeur_droite_effective(self.reglages.larg_droite, lg, total);
+        let droite = egui::Panel::right("droite")
             .resizable(false)
-            .exact_size(300.0)
+            .exact_size(ld)
             .frame(egui::Frame::new().fill(th.panneau).stroke(Stroke::new(1.0, th.bordure)).inner_margin(egui::Margin::symmetric(12, 4)))
             .show_collapsible(root, &mut ouvert, |ui| self.colonne_droite(ui));
+        let mut a_sauver = false;
+        let rg = gauche.response.rect;
+        let (sortie, fin) = bordure_redimensionnable(root, "bordure_gauche", rg.right(), rg.top(), rg.bottom(), &th);
+        if let Some(x) = sortie {
+            self.reglages.larg_gauche = largeur_gauche_effective(x - rg.left(), if ouvert_droit { ld } else { 0.0 }, total);
+        }
+        a_sauver |= fin == FinBordure::Termine;
+        if fin == FinBordure::DoubleClic {
+            self.reglages.larg_gauche = LARG_GAUCHE_DEFAUT;
+            a_sauver = true;
+        }
+        if let Some(d) = droite {
+            let rd = d.response.rect;
+            let (sortie, fin) = bordure_redimensionnable(root, "bordure_droite", rd.left(), rd.top(), rd.bottom(), &th);
+            if let Some(x) = sortie {
+                self.reglages.larg_droite = largeur_droite_effective(rd.right() - x, lg, total);
+            }
+            a_sauver |= fin == FinBordure::Termine;
+            if fin == FinBordure::DoubleClic {
+                self.reglages.larg_droite = LARG_DROITE_DEFAUT;
+                a_sauver = true;
+            }
+        }
+        if a_sauver {
+            self.sauver_reglages(); // une seule écriture, à la fin du glissement
+        }
         let mode = self.reglages.mode_app.clone();
         if mode != "bots" {
             egui::Panel::bottom("saisie").frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(16, 0))).show(root, |ui| {
@@ -2114,6 +2147,72 @@ impl App {
             }
         });
     }
+}
+
+/// Texte qui passe à la ligne, abrégé à `lignes` lignes (« … » à la fin) ; le texte complet s'affiche en infobulle au survol.
+/// Un mot trop long (JSON, chemin, URL) est coupé au lieu de déborder.
+pub fn texte_abrege(ui: &mut egui::Ui, mut job: LayoutJob, complet: &str, lignes: usize) -> egui::Response {
+    job.wrap.max_rows = lignes;
+    job.wrap.break_anywhere = true;
+    let r = ui.add(egui::Label::new(job).wrap());
+    if complet.chars().count() > 30 { r.on_hover_text(complet) } else { r }
+}
+
+/// Un texte simple abrégé (voir `texte_abrege`).
+fn texte_abrege_simple(ui: &mut egui::Ui, texte: &str, fonte: FontId, couleur: Color32, lignes: usize) {
+    let mut job = LayoutJob::default();
+    job.append(texte, 0.0, TextFormat { font_id: fonte, color: couleur, ..Default::default() });
+    texte_abrege(ui, job, texte, lignes);
+}
+
+// ---------------------------------------------------------------- bordures redimensionnables
+
+pub const LARG_GAUCHE_DEFAUT: f32 = 250.0;
+pub const LARG_DROITE_DEFAUT: f32 = 300.0;
+const CHAT_MIN: f32 = 360.0;
+
+fn borne(v: f32, min: f32, max: f32) -> f32 {
+    let v = if v.is_finite() { v } else { min };
+    v.clamp(min, max.max(min))
+}
+
+/// Largeur de la liste de gauche : 180 à 480 px, et le chat (au milieu) garde au moins 360 px.
+pub fn largeur_gauche_effective(voulue: f32, droite: f32, total: f32) -> f32 {
+    borne(voulue, 180.0, (total - droite - CHAT_MIN).min(480.0))
+}
+
+/// Largeur du panneau de droite : 220 à 520 px, et le chat garde au moins 360 px.
+pub fn largeur_droite_effective(voulue: f32, gauche: f32, total: f32) -> f32 {
+    borne(voulue, 220.0, (total - gauche - CHAT_MIN).min(520.0))
+}
+
+#[derive(PartialEq, Eq, Clone, Copy)]
+enum FinBordure {
+    Rien,
+    Termine,
+    DoubleClic,
+}
+
+/// Poignée de 6 px sur une bordure verticale : curseur ↔ au survol, fine ligne d'accent de 2 px au survol et pendant le
+/// glissement. Seule la COULEUR de la ligne change (pas de clignotement de mise en page).
+/// Renvoie la position x du pointeur pendant le glissement, et l'état de fin (glissement terminé / double-clic).
+fn bordure_redimensionnable(ui: &mut egui::Ui, id: &str, x: f32, haut: f32, bas: f32, th: &Theme) -> (Option<f32>, FinBordure) {
+    let zone = egui::Rect::from_min_max(egui::pos2(x - 3.0, haut), egui::pos2(x + 3.0, bas));
+    let r = ui.interact(zone, egui::Id::new(id), egui::Sense::click_and_drag());
+    let actif = r.hovered() || r.dragged();
+    if actif {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
+    }
+    ui.painter().line_segment([egui::pos2(x, haut), egui::pos2(x, bas)], Stroke::new(2.0, if actif { th.accent } else { Color32::TRANSPARENT }));
+    let fin = if r.double_clicked() {
+        FinBordure::DoubleClic
+    } else if r.drag_stopped() {
+        FinBordure::Termine
+    } else {
+        FinBordure::Rien
+    };
+    let pos = if r.dragged() { r.interact_pointer_pos().map(|p| p.x) } else { None };
+    (pos, fin)
 }
 
 // ---------------------------------------------------------------- activité, plan et sources
@@ -2131,7 +2230,7 @@ fn ligne_activite(ui: &mut egui::Ui, l: &Ligne, th: &Theme) {
                 ui.label(RichText::new(if l.duree_ms >= 1000 { format!("{:.1} s", l.duree_ms as f32 / 1000.0) } else { format!("{} ms", l.duree_ms) }).size(11.0).color(th.faible));
             }
         });
-        ui.add(egui::Label::new(RichText::new(titre).strong().size(12.5)).wrap());
+        texte_abrege_simple(ui, &titre, FontId::proportional(12.5), th.texte, 3);
         match &l.evt {
             EvenementActivite::PageOuverte { url, .. } => {
                 if ui.link(RichText::new(abreger(url, 70)).size(11.5)).on_hover_text(format!("Ouvrir dans le navigateur : {url}")).clicked() {
@@ -2145,16 +2244,16 @@ fn ligne_activite(ui: &mut egui::Ui, l: &Ligne, th: &Theme) {
             }
             EvenementActivite::OutilAppele { args, resultat, .. } => {
                 if l.statut != Statut::EnCours && !resultat.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(abreger(&resultat.replace('\n', " "), 110)).size(11.5).color(th.faible)).wrap());
+                    texte_abrege_simple(ui, &resultat.replace('\n', " "), FontId::proportional(11.5), th.faible, 3);
                 }
                 egui::CollapsingHeader::new(RichText::new("Détails").size(12.0).color(th.faible)).id_salt(("det", l.id)).show(ui, |ui| {
-                    ui.add(egui::Label::new(RichText::new(format!("Paramètres : {}", if args.is_empty() { "(aucun)" } else { args })).monospace().size(11.0)).wrap());
-                    ui.add(egui::Label::new(RichText::new(format!("Résultat : {}", abreger(resultat, 600))).size(11.5).color(th.faible)).wrap());
+                    texte_abrege_simple(ui, &format!("Paramètres : {}", if args.is_empty() { "(aucun)" } else { args }), FontId::monospace(11.0), th.texte, 3);
+                    texte_abrege_simple(ui, &format!("Résultat : {}", abreger(resultat, 600)), FontId::proportional(11.5), th.faible, 3);
                 });
             }
             _ => {
                 if !detail.is_empty() {
-                    ui.add(egui::Label::new(RichText::new(detail).size(12.0).color(th.faible)).wrap());
+                    texte_abrege_simple(ui, &detail, FontId::proportional(12.0), th.faible, 3);
                 }
             }
         }

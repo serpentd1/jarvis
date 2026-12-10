@@ -100,7 +100,14 @@ impl Travail {
 
 pub fn lancer(t: Travail) {
     let _ = std::thread::Builder::new().name("travail-ia".into()).spawn(move || {
-        let interrompu = executer(&t);
+        // si le travail panique, l'interface reçoit quand même l'événement de fin (sinon elle resterait sur « en cours »)
+        let interrompu = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| executer(&t))) {
+            Ok(i) => i,
+            Err(_) => {
+                t.journal("Erreur interne : le travail s'est arrêté de façon inattendue.");
+                true
+            }
+        };
         if t.compacter {
             let texte = t.tampon_resume.lock().map(|b| b.clone()).unwrap_or_default();
             t.envoyer(Evt::Resume { conv: t.conv, texte });

@@ -166,6 +166,9 @@ pub struct Reglages {
     pub max_etapes: usize,
     /// Modèles favoris, « fournisseur|modèle ».
     pub favoris: Vec<String>,
+    /// Largeur (px) de la liste des conversations à gauche et du panneau de droite (bordures redimensionnables).
+    pub larg_gauche: f32,
+    pub larg_droite: f32,
 }
 
 pub const PROMPT_DEFAUT: &str = "Tu es Jarvis, un assistant personnel intelligent, chaleureux et précis. \
@@ -196,6 +199,8 @@ impl Default for Reglages {
             derniere_conversation: 0,
             max_etapes: 25,
             favoris: Vec::new(),
+            larg_gauche: crate::app::LARG_GAUCHE_DEFAUT,
+            larg_droite: crate::app::LARG_DROITE_DEFAUT,
         }
     }
 }

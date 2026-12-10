@@ -32,8 +32,12 @@ fn empreinte(h: &Harness<'_, App>) -> Empreinte {
 }
 
 fn nouveau<'a>(prep: impl FnOnce(&mut App, &egui::Context)) -> Harness<'a, App> {
+    nouveau_largeur(1280.0, prep)
+}
+
+fn nouveau_largeur<'a>(largeur: f32, prep: impl FnOnce(&mut App, &egui::Context)) -> Harness<'a, App> {
     appdata_temporaire();
-    let mut h = Harness::builder().with_size(egui::vec2(1280.0, 800.0)).build_eframe(|cc| {
+    let mut h = Harness::builder().with_size(egui::vec2(largeur, 800.0)).build_eframe(|cc| {
         crate::polices(&cc.egui_ctx);
         let mut a = App::new(&cc.egui_ctx);
         a.reglages.assistant_fait = true;
@@ -159,3 +163,133 @@ fn survol_des_widgets_sans_panique() {
         }
     }
 }
+
+// ------------------------------------------------------------------ texte qui passe à la ligne, bordures redimensionnables
+
+const URL_LONGUE: &str = "http://192.168.1.42:8765/telechargements/jarvis-application-release-signee-2026-12-10-version-finale-numero-1234567890abcdef.apk";
+const CODE_LONG: &str = "jarvis_studio_fonction_au_nom_ridiculement_long_sans_aucun_espace_pour_tester_le_retour_a_la_ligne_du_code_en_ligne_0123456789";
+const CHEMIN_LONG: &str = "C:\\Users\\serpe\\Documents\\Projets Claude - sauvegarde du 25-11-2026\\Jarvis Givre Pepites (aplication)\\aplication\\jarvis\\studio\\src\\sous_dossier_tres_profond\\fichier_au_nom_interminable_version_finale.rs";
+const JSON_LONG: &str = "Outil ecrire_fichier {\"chemin\":\"C:\\\\Users\\\\serpe\\\\Documents\\\\un\\\\tres\\\\long\\\\chemin\\\\de\\\\fichier.txt\",\"contenu\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"mode\":\"ajout\",\"encodage\":\"utf-8\"}";
+
+fn conversation_debordante(a: &mut App) {
+    use crate::stockage::Entree;
+    let c = a.actuelle;
+    if let Some(i) = a.index_conv(c) {
+        let m = |id: u64, role: &str, t: String| Message { id, role: role.into(), contenu: t, heure: "10:42".into(), ..Default::default() };
+        a.convs[i].messages = vec![
+            m(1, "user", format!("Où est le fichier ? {CHEMIN_LONG}")),
+            m(2, "assistant", format!(
+                "Voici le résultat :\n\n- installe -release.apk sur {URL_LONGUE} puis relance\n- le fichier `{CODE_LONG}` est modifié → vérifie `{CHEMIN_LONG}`\n\nLe chemin {CHEMIN_LONG} existe et l'adresse {URL_LONGUE} répond.\n\n> citation avec {URL_LONGUE} dedans\n\n**gras {CODE_LONG}** et [un lien]({URL_LONGUE}).\n\n```rust\nlet CODE_LARGE = \"{CODE_LONG}{CODE_LONG}\";\n```\n\n| TABLEAU_a | TABLEAU_b | TABLEAU_c |\n|---|---|---|\n| TABLEAU_1{CODE_LONG} | TABLEAU_2{CHEMIN_LONG} | TABLEAU_3{URL_LONGUE} |\n"
+            )),
+        ];
+        a.convs[i].journal = vec![
+            Entree { heure: "10:42:01".into(), texte: JSON_LONG.into() },
+            Entree { heure: "10:42:02".into(), texte: format!("Routeur : choix du modèle {CODE_LONG}") },
+        ];
+    }
+}
+
+/// Aucun texte des panneaux (gauche, central, droit) ne dépasse le bord droit de son panneau.
+/// Les blocs de code et les tableaux, qui défilent horizontalement dans leur cadre, sont exemptés (ils sont clippés).
+fn verifier_sans_debordement(h: &Harness<'_, App>, largeur: f32) {
+    use egui::accesskit::Role;
+    let a = h.state();
+    let lg = crate::app::largeur_gauche_effective(a.reglages.larg_gauche, a.reglages.larg_droite, largeur);
+    let ld = crate::app::largeur_droite_effective(a.reglages.larg_droite, lg, largeur);
+    let bord_droit = largeur - ld;
+    let mut vus = 0;
+    for n in h.root().children_recursive() {
+        let node = n.accesskit_node();
+        if node.role() != Role::Label {
+            continue;
+        }
+        let Some(r) = node.bounding_box() else { continue };
+        if r.y0 < 70.0 {
+            continue; // barre du haut
+        }
+        let texte = node.value().or_else(|| node.label()).unwrap_or_default();
+        if texte.contains("CODE_LARGE") || texte.contains("TABLEAU_") {
+            continue;
+        }
+        let (x0, x1) = (r.x0 as f32, r.x1 as f32);
+        let limite = if x0 >= bord_droit - 1.0 {
+            largeur
+        } else if x0 >= lg - 1.0 {
+            bord_droit
+        } else {
+            lg
+        };
+        vus += 1;
+        assert!(x1 <= limite + 1.0, "le texte déborde à droite ({x1} > {limite}, fenêtre {largeur}) : {:?}", texte.chars().take(80).collect::<String>());
+    }
+    assert!(vus > 5, "trop peu de textes contrôlés ({vus})");
+}
+
+#[test]
+fn texte_long_a_la_ligne_sans_deborder() {
+    for largeur in [900.0, 1280.0, 1920.0] {
+        let mut h = nouveau_largeur(largeur, |a, _| {
+            conversation_debordante(a);
+            a.onglet_droit = 0;
+        });
+        for _ in 0..4 {
+            h.step();
+        }
+        verifier_sans_debordement(&h, largeur);
+        // l'onglet Activité (long JSON d'un outil) aussi
+        {
+            use crate::activite::{EvenementActivite, Ligne, Statut};
+            let a = h.state_mut();
+            a.onglet_droit = 1;
+            let evt = |e| Ligne { id: 0, heure: "10:42".into(), statut: Statut::Ok, duree_ms: 1200, debut: std::time::Instant::now(), evt: e };
+            a.activite = vec![
+                Ligne { id: 1, ..evt(EvenementActivite::OutilAppele { nom: "ecrire_fichier".into(), args: JSON_LONG.into(), resultat: format!("ok {CHEMIN_LONG}"), ok: true }) },
+                Ligne { id: 2, ..evt(EvenementActivite::PageOuverte { url: URL_LONGUE.into(), titre: CODE_LONG.into() }) },
+                Ligne { id: 3, ..evt(EvenementActivite::RechercheWeb { requete: CODE_LONG.into(), detail: CHEMIN_LONG.into() }) },
+            ];
+        }
+        for _ in 0..4 {
+            h.step();
+        }
+        verifier_sans_debordement(&h, largeur);
+    }
+}
+
+fn glisser_bordure(h: &mut Harness<'_, App>, x: f32, dx: f32) {
+    let y = 400.0;
+    h.hover_at(egui::pos2(x, y));
+    h.step();
+    h.drag_at(egui::pos2(x, y));
+    h.step();
+    for k in 1..=4 {
+        h.hover_at(egui::pos2(x + dx * k as f32 / 4.0, y));
+        h.step();
+    }
+    h.drop_at(egui::pos2(x + dx, y));
+    h.step();
+    h.step();
+}
+
+fn largeur_enregistree() -> (f32, f32) {
+    let t = std::fs::read_to_string(crate::stockage::dossier().join("reglages.json")).unwrap_or_default();
+    let v: serde_json::Value = serde_json::from_str(&t).unwrap_or_default();
+    (v["larg_gauche"].as_f64().unwrap_or(-1.0) as f32, v["larg_droite"].as_f64().unwrap_or(-1.0) as f32)
+}
+
+#[test]
+fn bordure_gauche_glissable_avec_limites_et_double_clic() {
+    let mut h = nouveau_largeur(1280.0, |a, _| {
+        conversation_debordante(a);
+        a.reglages.larg_gauche = crate::app::LARG_GAUCHE_DEFAUT;
+    });
+    let x0 = crate::app::LARG_GAUCHE_DEFAUT;
+    glisser_bordure(&mut h, x0, 100.0);
+    let l = h.state().reglages.larg_gauche;
+    assert!((l - (x0 + 100.0)).abs() < 3.0, "la liste doit s'élargir de 100 px : {l}");
+    assert!((largeur_enregistree().0 - l).abs() < 0.5, "la largeur doit être sauvegardée dans reglages.json à la fin du glissement");
+    verifier_sans_debordement(&h, 1280.0);
+    // trop loin à droite : plafonné à 480
+    glisser_bordure(&mut h, l, 600.0);
+    assert!((h.state().reglages.larg_gauche - 480.0).abs() < 1.0, "max 480 : {}", h.state().reglages.larg_gauche);
+}
+
