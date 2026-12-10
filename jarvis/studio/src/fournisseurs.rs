@@ -154,6 +154,8 @@ pub struct TourNatif {
     pub texte: String,
     pub appels: Vec<Appel>,
     pub brut: Option<Value>,
+    /// Réponse coupée par la limite de sortie (finish_reason « length » / max_tokens).
+    pub fin_longueur: bool,
 }
 
 pub trait Fournisseur: Send + Sync {
@@ -183,12 +185,17 @@ pub trait Fournisseur: Send + Sync {
 }
 
 /// Taille de la fenêtre de contexte (en tokens) d'un modèle : sert à la jauge et au compactage.
+/// Tokens de sortie demandés au modèle (assez pour ne pas couper une réponse d agent).
+pub const MAX_SORTIE: u32 = 8_192;
+
 pub fn fenetre_contexte(modele: &str, local: bool) -> u32 {
     let m = modele.to_lowercase();
     if m.contains("claude") {
         200_000
     } else if m.contains("gemini") {
         1_000_000
+    } else if m.contains("nemotron") || m.contains("qwen") || m.contains("glm") || m.contains("kimi") || m.contains("gpt-oss") || m.contains("gpt-5") || m.contains("llama-4") {
+        128_000
     } else if m.contains("gpt-4o") || m.contains("gpt-4.1") || m.contains("llama-3.3") || m.contains("llama-3.1") || m.contains("deepseek") || m.contains("mistral") {
         128_000
     } else if local {
@@ -502,7 +509,7 @@ impl OpenAiCompat {
                 a
             })
             .collect();
-        Ok(TourNatif { texte, appels, brut: Some(json!(parts)) })
+        Ok(TourNatif { texte, appels, brut: Some(json!(parts)), fin_longueur: false })
     }
 }
 
@@ -582,7 +589,7 @@ impl Fournisseur for OpenAiCompat {
                     Msg::Resultat { id, contenu, .. } => messages.push(json!({"role": "tool", "tool_call_id": id, "content": contenu})),
                 }
             }
-            let mut corps = json!({"model": req.modele, "messages": messages, "stream": true});
+            let mut corps = json!({"model": req.modele, "messages": messages, "stream": true, "max_tokens": MAX_SORTIE});
             if !outils.is_empty() {
                 corps["tools"] = json!(outils
                     .iter()
@@ -616,6 +623,7 @@ impl Fournisseur for OpenAiCompat {
         };
         let mut texte = String::new();
         let mut appels: Vec<(String, String, String)> = Vec::new(); // (id, nom, arguments en texte)
+        let mut longueur = false;
         lire_sse(
             rep.into_reader(),
             stop,
@@ -631,6 +639,9 @@ impl Fournisseur for OpenAiCompat {
                     texte.push_str(t);
                     sortie(Flux::Texte(t));
                     recu = true;
+                }
+                if v.pointer("/choices/0/finish_reason").and_then(|x| x.as_str()) == Some("length") {
+                    longueur = true;
                 }
                 if let Some(liste) = v.pointer("/choices/0/delta/tool_calls").and_then(|x| x.as_array()) {
                     for (pos, tc) in liste.iter().enumerate() {
@@ -665,7 +676,7 @@ impl Fournisseur for OpenAiCompat {
                 args: serde_json::from_str(if a.trim().is_empty() { "{}" } else { &a }).unwrap_or_else(|_| json!({})),
             })
             .collect();
-        Ok(TourNatif { texte, appels, brut: None })
+        Ok(TourNatif { texte, appels, brut: None, fin_longueur: longueur })
     }
 
     fn discuter(&self, req: &Requete, stop: &AtomicBool, sortie: &mut dyn FnMut(Flux)) -> Result<(), ErreurIa> {
@@ -855,9 +866,9 @@ impl Fournisseur for AnthropicApi {
         let budget = req.reflexion.budget_anthropic();
         let ancien = modele.contains("claude-2") || modele.contains("claude-3-5") || modele.contains("claude-3-haiku") || modele.contains("claude-3-opus");
         let reflechit = budget > 0 && !ancien;
-        let mut corps = json!({"model": modele, "max_tokens": 4096, "stream": true, "messages": messages});
+        let mut corps = json!({"model": modele, "max_tokens": MAX_SORTIE, "stream": true, "messages": messages});
         if reflechit {
-            corps["max_tokens"] = json!(budget + 4096);
+            corps["max_tokens"] = json!(budget + MAX_SORTIE);
             corps["thinking"] = json!({"type": "enabled", "budget_tokens": budget});
         }
         if !req.systeme.trim().is_empty() {
@@ -873,7 +884,7 @@ impl Fournisseur for AnthropicApi {
                 sortie(Flux::Note("Anthropic a refusé le mode réflexion pour ce modèle : relance sans.".into()));
                 let o = corps.as_object_mut().unwrap();
                 o.remove("thinking");
-                o.insert("max_tokens".into(), json!(4096));
+                o.insert("max_tokens".into(), json!(MAX_SORTIE));
                 // sans réflexion, les anciens blocs thinking ne doivent plus être renvoyés
                 if let Some(ms) = o.get_mut("messages").and_then(|m| m.as_array_mut()) {
                     for m in ms {
@@ -886,6 +897,7 @@ impl Fournisseur for AnthropicApi {
             }
             Err(e) => return Err(ErreurIa::http(e)),
         };
+        let mut longueur = false;
         let mut blocs: Vec<Value> = Vec::new();
         let mut json_partiel: std::collections::HashMap<usize, String> = Default::default();
         lire_sse(
@@ -926,6 +938,12 @@ impl Fournisseur for AnthropicApi {
                         }
                         true
                     }
+                    Some("message_delta") => {
+                        if v.pointer("/delta/stop_reason").and_then(|x| x.as_str()) == Some("max_tokens") {
+                            longueur = true;
+                        }
+                        false
+                    }
                     Some("content_block_stop") => {
                         if let (Some(p), Some(bloc)) = (json_partiel.remove(&idx), blocs.get_mut(idx)) {
                             bloc["input"] = serde_json::from_str(if p.trim().is_empty() { "{}" } else { &p }).unwrap_or_else(|_| json!({}));
@@ -944,7 +962,7 @@ impl Fournisseur for AnthropicApi {
             .filter(|x| x["type"] == "tool_use")
             .map(|x| Appel { id: x["id"].as_str().unwrap_or("").to_string(), nom: x["name"].as_str().unwrap_or("").to_string(), args: x["input"].clone() })
             .collect();
-        Ok(TourNatif { texte, appels, brut: Some(json!(blocs)) })
+        Ok(TourNatif { texte, appels, brut: Some(json!(blocs)), fin_longueur: longueur })
     }
 
     fn discuter(&self, req: &Requete, stop: &AtomicBool, sortie: &mut dyn FnMut(Flux)) -> Result<(), ErreurIa> {
@@ -986,7 +1004,7 @@ impl Fournisseur for AnthropicApi {
                 sortie(Flux::Note("Anthropic a refusé le mode réflexion pour ce modèle : relance sans.".into()));
                 let o = corps.as_object_mut().unwrap();
                 o.remove("thinking");
-                o.insert("max_tokens".into(), json!(4096));
+                o.insert("max_tokens".into(), json!(MAX_SORTIE));
                 envoyer(&corps).map_err(|e| ErreurIa::new(erreur_http(e)))?
             }
             Err(e) => return Err(ErreurIa::new(erreur_http(e))),

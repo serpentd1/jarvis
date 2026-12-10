@@ -722,7 +722,18 @@ fn page_agents(app: &mut App, ui: &mut egui::Ui, th: &Theme) {
         ui.label(RichText::new("🧩 Sous-agents").strong());
         ui.label(RichText::new("Un agent confie des tâches à des sous-agents (outil deleguer), qui peuvent en lancer d'autres. Arrêter le principal arrête toute la pyramide.").color(th.faible).size(12.5));
         ui.add_space(4.0);
+        let mut change_deleg = false;
         let mut change = ui.checkbox(&mut app.reglages.sous_agents, "Activer les sous-agents").changed();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Délégation");
+            for (id, nom) in [("auto", "Auto (consigne forte)"), ("rarement", "Rarement"), ("jamais", "Jamais")] {
+                let actif = app.reglages.delegation == id || (id == "auto" && !["rarement", "jamais"].contains(&app.reglages.delegation.as_str()));
+                if ui.selectable_label(actif, nom).clicked() {
+                    app.reglages.delegation = id.into();
+                    change_deleg = true;
+                }
+            }
+        });
         let r = &mut app.reglages;
         let lignes: [(&str, &mut usize, std::ops::RangeInclusive<usize>); 5] = [
             ("Profondeur maximale", &mut r.sa_profondeur, 1..=5),
@@ -737,6 +748,7 @@ fn page_agents(app: &mut App, ui: &mut egui::Ui, th: &Theme) {
                 change |= ui.add(egui::DragValue::new(v).range(plage)).changed();
             });
         }
+        change |= change_deleg;
         if change {
             app.sauver_reglages();
         }
@@ -875,12 +887,17 @@ fn page_autorisations(app: &mut App, ui: &mut egui::Ui, th: &Theme) {
         ui.add_space(6.0);
         ui.label(RichText::new("Lire : toujours libre. Modifier : demande en mode « Demander ». Dangereux : demande toujours, sauf en TOUT AUTORISER.").color(th.faible).size(12.5));
         ui.add_space(8.0);
-        ui.horizontal(|ui| {
-            ui.label("Étapes maximum par tour de l'agent");
-            if ui.add(egui::DragValue::new(&mut app.reglages.max_etapes).range(1..=100)).changed() {
-                app.sauver_reglages();
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Autonomie de l'agent");
+            for (id, nom) in [("normale", "Normale (30 étapes)"), ("longue", "Longue (100)"), ("maximale", "Maximale (300)")] {
+                let actif = app.reglages.autonomie == id || (id == "longue" && !["normale", "maximale"].contains(&app.reglages.autonomie.as_str()));
+                if ui.selectable_label(actif, nom).clicked() {
+                    app.reglages.autonomie = id.into();
+                    app.sauver_reglages();
+                }
             }
         });
+        ui.label(RichText::new("Nombre maximal d'étapes (appels d'outils) par tour. Le bouton Arrêter reste toujours possible.").color(th.faible).size(12.5));
     });
     ui.add_space(10.0);
     carte(ui, th, |ui| {

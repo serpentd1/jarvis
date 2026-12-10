@@ -91,6 +91,8 @@ pub struct Limites {
     pub total_max: usize,
     pub parallele: usize,
     pub etapes_max: usize,
+    /// « auto » (consigne forte), « rarement », « jamais ».
+    pub delegation: String,
     /// Premier délai après un 429 (il double à chaque essai).
     pub attente_ms: u64,
 }
@@ -103,6 +105,7 @@ impl Limites {
             total_max: r.sa_total.clamp(1, 100),
             parallele: if api { r.sa_parallele_api } else { r.sa_parallele_local }.clamp(1, 8),
             etapes_max: r.sa_etapes.clamp(1, 50),
+            delegation: r.delegation.clone(),
             attente_ms: 2000,
         }
     }
@@ -162,14 +165,28 @@ const CONSIGNE_DELEGUER: &str = "\n\nSOUS-AGENTS : tu peux confier des tâches �
 Chaque sous-agent part d'un contexte NEUF : donne-lui dans « tache » et « contexte » tout ce dont il a besoin. Il te rend un rapport court. \
 Ne délègue que si c'est utile (tâches séparables, longues ou spécialisées) ; sinon fais-le toi-même. Synthétise ensuite les rapports pour l'utilisateur.";
 
+/// Mode « Auto » : consigne forte, pour que l'agent délègue souvent et garde son contexte petit.
+const CONSIGNE_DELEGUER_FORTE: &str = "\n\nDÉLÉGATION (sous-agents, outil deleguer) : DÉLÈGUE SYSTÉMATIQUEMENT. \
+Délègue dès qu'une tâche a plusieurs parties indépendantes, dès qu'elle demande de lire ou d'explorer beaucoup de fichiers ou de pages, et pour CHAQUE étape d'un plan de 3 étapes ou plus. \
+Garde pour toi seulement les décisions et l'assemblage final. \
+Envoie les tâches indépendantes EN PARALLÈLE : plusieurs tâches dans UN SEUL appel deleguer. \
+Chaque sous-agent part d'un contexte NEUF : mets dans « tache » et « contexte » tout ce dont il a besoin. \
+Demande-lui un rapport COURT (quelques lignes : faits, chemins, résultat), pour que ton contexte reste petit. Synthétise ensuite pour l'utilisateur.";
+
+
 /// Ajoute l'outil `deleguer` (et sa consigne) si la pyramide le permet à ce niveau.
 pub fn equiper(t: &mut Travail) {
     let Some(c) = t.pyr.clone() else { return };
     if !t.agent() || !c.pyr.lim.actif || c.niveau >= c.pyr.lim.profondeur_max {
         return;
     }
+    let consigne = match c.pyr.lim.delegation.as_str() {
+        "jamais" => return,
+        "rarement" => CONSIGNE_DELEGUER,
+        _ => CONSIGNE_DELEGUER_FORTE,
+    };
     t.registre.ajouter(Box::new(OutilDeleguer { ctx: c }));
-    t.systeme.push_str(CONSIGNE_DELEGUER);
+    t.systeme.push_str(consigne);
 }
 
 struct OutilDeleguer {
@@ -297,7 +314,7 @@ fn executer_enfant(c: &Arc<CtxNoeud>, id: u64, niveau: usize, chemin: &str, nom:
 Fais la tâche avec tes outils, puis termine par un RAPPORT court (10 lignes au plus) : résultat, faits vérifiés, limites. Si une action est refusée, n'insiste pas.",
         profil.systeme
     );
-    let message = if contexte.trim().is_empty() { format!("Tâche : {tache}") } else { format!("Tâche : {tache}\n\nContexte : {contexte}") };
+    let message = if contexte.trim().is_empty() { format!("Tâche : {tache}\n\n(Rends un rapport COURT : quelques lignes.)") } else { format!("Tâche : {tache}\n\nContexte : {contexte}\n\n(Rends un rapport COURT : quelques lignes.)") };
     let enfant = Arc::new(CtxNoeud {
         pyr: c.pyr.clone(),
         niveau,
@@ -511,6 +528,8 @@ mod tests {
         Erreur(&'static str, u16),
         Panique,
         Attente(u64),
+        /// Réponse coupée par la limite de sortie (finish_reason length).
+        TexteLong(&'static str),
     }
 
     #[derive(Default)]
@@ -523,6 +542,10 @@ mod tests {
         max_actifs: AtomicUsize,
         appels: AtomicUsize,
         ecritures: AtomicUsize,
+        /// Les consignes « utilisateur » reçues en fin d'historique (relances).
+        users: Mutex<Vec<String>>,
+        /// (agent, consigne système) à chaque tour.
+        systemes: Mutex<Vec<(String, String)>>,
     }
 
     struct Faux {
@@ -565,8 +588,12 @@ mod tests {
         fn gere_outils(&self) -> bool {
             true
         }
-        fn discuter_natif(&self, _r: &Requete, outils: &[OutilDecl], hist: &[Msg], stop: &AtomicBool, sortie: &mut dyn FnMut(Flux)) -> Result<TourNatif, ErreurIa> {
+        fn discuter_natif(&self, r: &Requete, outils: &[OutilDecl], hist: &[Msg], stop: &AtomicBool, sortie: &mut dyn FnMut(Flux)) -> Result<TourNatif, ErreurIa> {
             self.j.appels.fetch_add(1, Ordering::SeqCst);
+            self.j.systemes.lock().unwrap().push((self.agent.clone(), r.systeme.clone()));
+            if let Some(Msg::Utilisateur(u)) = hist.last() {
+                self.j.users.lock().unwrap().push(u.clone());
+            }
             self.j.decl.lock().unwrap().push(format!("{}:{}", self.agent, outils.iter().map(|o| o.nom.as_str()).collect::<Vec<_>>().join(",")));
             if let Some(Msg::Resultat { contenu, .. }) = hist.last() {
                 self.j.resultats.lock().unwrap().push((self.agent.clone(), contenu.clone()));
@@ -575,9 +602,13 @@ mod tests {
             match pas {
                 Pas::Texte(t) => {
                     sortie(Flux::Texte(t));
-                    Ok(TourNatif { texte: t.into(), appels: vec![], brut: None })
+                    Ok(TourNatif { texte: t.into(), appels: vec![], brut: None, fin_longueur: false })
                 }
-                Pas::Appel(nom, args) => Ok(TourNatif { texte: String::new(), appels: vec![Appel { id: "a1".into(), nom: nom.into(), args }], brut: None }),
+                Pas::Appel(nom, args) => Ok(TourNatif { texte: String::new(), appels: vec![Appel { id: "a1".into(), nom: nom.into(), args }], brut: None, fin_longueur: false }),
+                Pas::TexteLong(t) => {
+                    sortie(Flux::Texte(t));
+                    Ok(TourNatif { texte: t.into(), appels: vec![], brut: None, fin_longueur: true })
+                }
                 Pas::Erreur(m, code) => Err(ErreurIa { message: m.into(), code }),
                 Pas::Panique => panic!("panne volontaire du faux fournisseur"),
                 Pas::Attente(ms) => {
@@ -589,7 +620,7 @@ mod tests {
                     }
                     self.j.actifs.fetch_sub(1, Ordering::SeqCst);
                     sortie(Flux::Texte("rapport après attente"));
-                    Ok(TourNatif { texte: "rapport après attente".into(), appels: vec![], brut: None })
+                    Ok(TourNatif { texte: "rapport après attente".into(), appels: vec![], brut: None, fin_longueur: false })
                 }
             }
         }
@@ -622,6 +653,8 @@ mod tests {
         texte: String,
         permissions: Arc<Mutex<Vec<ModePermission>>>,
         duree: Duration,
+        arrets: Vec<String>,
+        plan: Vec<crate::stockage::EtapePlan>,
     }
 
     fn deleguer(taches: Value) -> Pas {
@@ -630,6 +663,10 @@ mod tests {
 
     /// Fait tourner un agent principal (nommé « Principal ») avec les scripts donnés ; `stop_apres` : arrêt du principal après ce délai.
     fn lancer_banc(scripts: Vec<(&'static str, Vec<Pas>)>, lim: Limites, permission: ModePermission, stop_apres: Option<u64>) -> Banc {
+        lancer_banc_ex(scripts, lim, permission, stop_apres, 10)
+    }
+
+    fn lancer_banc_ex(scripts: Vec<(&'static str, Vec<Pas>)>, lim: Limites, permission: ModePermission, stop_apres: Option<u64>, max_etapes: usize) -> Banc {
         let j = Arc::new(Journal::default());
         let scripts: Arc<HashMap<String, Vec<Pas>>> = Arc::new(scripts.into_iter().map(|(a, p)| (a.to_string(), p)).collect());
         let permissions = Arc::new(Mutex::new(Vec::new()));
@@ -647,9 +684,11 @@ mod tests {
         let stop = Arc::new(AtomicBool::new(false));
         let pont = Pont::demarrer(|| {});
         let racine = CtxNoeud::racine(pyr, "Principal", tx.clone(), gui.clone(), 1, 2, permission, true, pont.clone(), stop.clone());
+        let em = Emetteur::new(tx.clone(), gui.clone(), 1, 2);
         let mut registre = Registre::default();
         registre.ajouter(Box::new(Ecrire(j.clone())));
-        let em = Emetteur::new(tx.clone(), gui.clone(), 1, 2);
+        registre.ajouter(Box::new(crate::outils_pc::PlanMaj { em: em.clone() }));
+        registre.ajouter(Box::new(crate::outils_pc::PlanCocher { em: em.clone() }));
         let debut = Instant::now();
         crate::routeur::lancer(Travail {
             conv: 1,
@@ -667,7 +706,7 @@ mod tests {
             fournisseurs: vec![Box::new(Faux { agent: "Principal".into(), pas: Mutex::new(scripts.get("Principal").cloned().unwrap_or_default().into()), j: j.clone() })],
             registre,
             em,
-            max_etapes: 10,
+            max_etapes,
             refus_auto: true,
             pont,
             tx,
@@ -684,25 +723,32 @@ mod tests {
             });
         }
         let (mut nodes, mut texte) = (Vec::new(), String::new());
+        let (mut arrets, mut plan) = (Vec::new(), Vec::new());
         loop {
             match rx.recv_timeout(Duration::from_secs(30)).expect("le travail ne s'est pas terminé") {
                 Evt::Noeud { ev, .. } => appliquer(&mut nodes, ev),
                 Evt::Morceau { texte: t, .. } => texte.push_str(&t),
+                Evt::Arret { raison, .. } => arrets.push(raison),
+                Evt::Plan { etapes, .. } => plan = etapes,
                 Evt::Fin { .. } => break,
                 _ => {}
             }
         }
         // les derniers événements éventuels
         while let Ok(e) = rx.try_recv() {
-            if let Evt::Noeud { ev, .. } = e {
-                appliquer(&mut nodes, ev);
+            match e {
+                Evt::Noeud { ev, .. } => appliquer(&mut nodes, ev),
+                Evt::Arret { raison, .. } => arrets.push(raison),
+                Evt::Plan { etapes, .. } => plan = etapes,
+                _ => {}
             }
+            if false {}
         }
-        Banc { j, nodes, texte, permissions, duree: debut.elapsed() }
+        Banc { j, nodes, texte, permissions, duree: debut.elapsed(), arrets, plan }
     }
 
     fn lim(prof: usize, total: usize, par: usize) -> Limites {
-        Limites { actif: true, profondeur_max: prof, total_max: total, parallele: par, etapes_max: 6, attente_ms: 10 }
+        Limites { actif: true, profondeur_max: prof, total_max: total, parallele: par, etapes_max: 6, delegation: "auto".into(), attente_ms: 10 }
     }
 
     #[test]
@@ -824,4 +870,70 @@ mod tests {
         assert_eq!(b.nodes[0].etat, "fini", "{:?}", b.nodes[0]);
         assert!(b.nodes[0].rapport.contains("rapport enfin"));
     }
+    fn plan3() -> Pas {
+        Pas::Appel("plan_maj", json!({"etapes": [{"texte": "a"}, {"texte": "b"}, {"texte": "c"}]}))
+    }
+
+    #[test]
+    fn annonce_sans_outil_relance_puis_outil_appele() {
+        let b = lancer_banc(vec![("Principal", vec![Pas::Texte("Pour comprendre la structure, je lis les parties concernées :"), plan3(), Pas::Texte("Terminé.")])], lim(1, 4, 2), ModePermission::Demander, None);
+        assert!(b.j.users.lock().unwrap().iter().any(|u| u.starts_with("Continue : exécute maintenant")), "pas de relance : {:?}", b.j.users.lock().unwrap());
+        assert!(b.j.resultats.lock().unwrap().iter().any(|(_, r)| r.contains("Liste mise à jour")), "l'outil n'a pas été appelé");
+    }
+
+    #[test]
+    fn longueur_coupee_l_agent_continue() {
+        let b = lancer_banc(vec![("Principal", vec![Pas::TexteLong("Début de réponse coupé"), Pas::Texte("suite et fin.")])], lim(1, 4, 2), ModePermission::Demander, None);
+        assert!(b.j.users.lock().unwrap().iter().any(|u| u.starts_with("Continue")), "pas de relance");
+        assert!(b.texte.contains("suite et fin."), "{}", b.texte);
+        assert!(b.arrets.is_empty());
+    }
+
+    #[test]
+    fn plan_de_trois_etapes_coche_jusqu_au_bout() {
+        let b = lancer_banc(
+            vec![("Principal", vec![plan3(), Pas::Texte("Je m'arrête là."), Pas::Appel("plan_cocher", json!({"etapes": [1, 2]})), Pas::Appel("plan_cocher", json!({})), Pas::Texte("Tout est fait.")])],
+            lim(1, 4, 2),
+            ModePermission::Demander,
+            None,
+        );
+        assert_eq!(b.plan.len(), 3);
+        assert!(b.plan.iter().all(|e| e.fait), "{:?}", b.plan);
+        assert!(b.texte.contains("Tout est fait."));
+    }
+
+    #[test]
+    fn limite_d_etapes_affiche_arret() {
+        let b = lancer_banc_ex(vec![("Principal", vec![plan3(), plan3(), plan3(), Pas::Texte("Conclusion")])], lim(1, 4, 2), ModePermission::Demander, None, 2);
+        assert!(b.arrets.iter().any(|a| a.contains("Arrêté : limite d'étapes (2) atteinte")), "{:?}", b.arrets);
+    }
+
+    #[test]
+    fn compactage_garde_les_derniers_resultats() {
+        let gros = "x".repeat(5000);
+        let mut h: Vec<Msg> = Vec::new();
+        for i in 0..8 {
+            h.push(Msg::Assistant { texte: String::new(), appels: vec![], brut: None });
+            h.push(Msg::Resultat { id: format!("{i}"), nom: "n".into(), contenu: gros.clone() });
+        }
+        assert!(!crate::routeur::compacter_historique(&mut h.clone(), "sys", 1_000_000), "contexte large : rien à faire");
+        assert!(crate::routeur::compacter_historique(&mut h, "sys", 8_000));
+        let long = |m: &Msg| matches!(m, Msg::Resultat { contenu, .. } if contenu.chars().count() == 5000);
+        assert!(!long(&h[1]), "ancien résultat résumé");
+        assert!(long(&h[15]), "dernier résultat intact");
+    }
+
+    #[test]
+    fn consigne_de_delegation_selon_le_mode() {
+        let mut l = lim(2, 4, 2);
+        let b = lancer_banc(vec![("Principal", vec![Pas::Texte("ok")])], l.clone(), ModePermission::Demander, None);
+        let sys = b.j.systemes.lock().unwrap().iter().find(|(a, _)| a == "Principal").map(|x| x.1.clone()).unwrap();
+        assert!(sys.contains("DÉLÈGUE SYSTÉMATIQUEMENT") && sys.contains("EN PARALLÈLE"), "{sys}");
+        l.delegation = "jamais".into();
+        let b = lancer_banc(vec![("Principal", vec![Pas::Texte("ok")])], l, ModePermission::Demander, None);
+        let sys = b.j.systemes.lock().unwrap().iter().find(|(a, _)| a == "Principal").map(|x| x.1.clone()).unwrap();
+        assert!(!sys.contains("DÉLÈGUE") && !sys.contains("SOUS-AGENTS"), "{sys}");
+        assert!(b.j.decl.lock().unwrap().iter().all(|d| !d.contains("deleguer")));
+    }
+
 }

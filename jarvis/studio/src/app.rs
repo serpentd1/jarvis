@@ -71,6 +71,8 @@ enum Action {
     DebutEdition(u64, String),
     ValiderPlan,
     ModifierPlan,
+    /// « ▶ Continuer » après un arrêt de l'agent.
+    Continuer,
 }
 
 pub struct App {
@@ -602,7 +604,7 @@ impl App {
             fournisseurs,
             registre,
             em,
-            max_etapes: self.reglages.max_etapes.clamp(1, 100),
+            max_etapes: self.reglages.etapes(),
             refus_auto: false,
             pont: self.pont.clone(),
             tx: self.tx.clone(),
@@ -856,6 +858,12 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                                 None => m.sources.push(s),
                             }
                         }
+                    }
+                    self.sale = true;
+                }
+                Evt::Arret { conv, msg, raison } => {
+                    if let Some(m) = self.message_mut(conv, msg) {
+                        m.arret = raison;
                     }
                     self.sale = true;
                 }
@@ -1693,6 +1701,14 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                             let zone = egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.max.y + 30.0));
                             let survol = ui.rect_contains_pointer(zone);
                             barre_actions(ui, &th, m, idx, survol || dernier, travaille, &mut actions);
+                            if !m.arret.is_empty() && dernier && !travaille {
+                                ui.horizontal(|ui| {
+                                    ui.label(RichText::new(&m.arret).size(12.5).color(th.avert));
+                                    if ui.add(egui::Button::new(RichText::new("▶ Continuer").color(th.texte_sur_accent)).fill(th.accent)).clicked() {
+                                        actions.push(Action::Continuer);
+                                    }
+                                });
+                            }
                             if m.plan && dernier && !travaille {
                                 ui.horizontal(|ui| {
                                     if ui.add(egui::Button::new(RichText::new("Valider le plan").color(th.texte_sur_accent)).fill(th.accent)).clicked() {
@@ -1742,6 +1758,12 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                     self.sauver_reglages();
                     self.saisie = "Le plan est validé : exécute-le maintenant.".into();
                     self.envoyer_saisie(ctx);
+                }
+                Action::Continuer => {
+                    if self.generation.is_none() {
+                        self.saisie = "Continue : exécute maintenant la suite de la tâche avec les outils, sans l'annoncer.".into();
+                        self.envoyer_saisie(ctx);
+                    }
                 }
                 Action::ModifierPlan => {
                     self.saisie = "Modifie le plan : ".into();

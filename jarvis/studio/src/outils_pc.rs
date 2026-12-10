@@ -26,7 +26,8 @@ pub fn tous(cfg: &ConfigOutils) -> Vec<Box<dyn Outil>> {
         Box::new(Fichiers { bac, op: Op::Supprimer }),
         Box::new(Ouvrir),
         Box::new(PowerShell { cfg: cfg.clone() }),
-        Box::new(PlanMaj { cfg: cfg.clone() }),
+        Box::new(PlanMaj { em: cfg.em.clone() }),
+        Box::new(PlanCocher { em: cfg.em.clone() }),
     ]
 }
 
@@ -334,8 +335,12 @@ impl Outil for PowerShell {
 
 // ---------------------------------------------------------------- liste d'étapes
 
-struct PlanMaj {
-    cfg: ConfigOutils,
+pub(crate) struct PlanMaj {
+    pub(crate) em: crate::activite::Emetteur,
+}
+
+pub(crate) struct PlanCocher {
+    pub(crate) em: crate::activite::Emetteur,
 }
 
 impl Outil for PlanMaj {
@@ -362,8 +367,44 @@ impl Outil for PlanMaj {
             .collect();
         let n = etapes.len();
         let faites = etapes.iter().filter(|e| e.fait).count();
-        self.cfg.em.plan(etapes);
+        self.em.plan(etapes);
         Ok(format!("Liste mise à jour : {faites}/{n} étapes faites."))
+    }
+}
+
+impl Outil for PlanCocher {
+    fn nom(&self) -> &str {
+        "plan_cocher"
+    }
+    fn description(&self) -> &str {
+        "coche des étapes de ta liste (plan_maj) quand elles sont terminées. « etapes » : numéros des étapes faites (à partir de 1) ; sans paramètre, coche la première étape non faite."
+    }
+    fn schema(&self) -> Value {
+        json!({"type": "object", "properties": {"etapes": {"type": "array", "description": "numéros (à partir de 1) des étapes terminées", "items": {"type": "integer"}}}})
+    }
+    fn niveau(&self) -> Niveau {
+        Niveau::Lire
+    }
+    fn executer(&self, args: &Value) -> Result<String, String> {
+        let mut etapes = self.em.plan_actuel();
+        if etapes.is_empty() {
+            return Err("aucune liste d'étapes : crée-la d'abord avec plan_maj".into());
+        }
+        let nums: Vec<usize> = args["etapes"].as_array().map(|a| a.iter().filter_map(|x| x.as_u64()).map(|n| n as usize).collect()).unwrap_or_default();
+        if nums.is_empty() {
+            if let Some(e) = etapes.iter_mut().find(|e| !e.fait) {
+                e.fait = true;
+            }
+        } else {
+            for n in nums {
+                if let Some(e) = n.checked_sub(1).and_then(|i| etapes.get_mut(i)) {
+                    e.fait = true;
+                }
+            }
+        }
+        let (faites, n) = (etapes.iter().filter(|e| e.fait).count(), etapes.len());
+        self.em.plan(etapes);
+        Ok(format!("Étapes cochées : {faites}/{n} faites."))
     }
 }
 

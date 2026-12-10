@@ -60,6 +60,8 @@ pub struct Message {
     pub sous_agent: Option<SousAgent>,
     /// Pyramide de sous-agents (outil `deleguer`) de cette réponse.
     pub pyramide: Vec<crate::pyramide::NoeudPyr>,
+    /// Pourquoi l agent s est arrêté (limite d étapes, relances épuisées…) : affiché avec un bouton « Continuer ».
+    pub arret: String,
 }
 
 /// Une sous-tâche confiée à un bot, affichée dans le fil comme une carte repliable.
@@ -178,6 +180,21 @@ pub struct Reglages {
     pub sa_parallele_api: usize,
     pub sa_parallele_local: usize,
     pub sa_etapes: usize,
+    /// Autonomie de l'agent : « normale » (30 étapes), « longue » (100), « maximale » (300).
+    pub autonomie: String,
+    /// Délégation aux sous-agents : « auto » (consigne forte), « rarement », « jamais ».
+    pub delegation: String,
+}
+
+impl Reglages {
+    /// Nombre maximal d'étapes (appels d'outils) par tour selon l'autonomie.
+    pub fn etapes(&self) -> usize {
+        match self.autonomie.as_str() {
+            "normale" => 30,
+            "maximale" => 300,
+            _ => 100,
+        }
+    }
 }
 
 pub const PROMPT_DEFAUT: &str = "Tu es Jarvis, un assistant personnel intelligent, chaleureux et précis. \
@@ -215,7 +232,9 @@ impl Default for Reglages {
             sa_total: 12,
             sa_parallele_api: 3,
             sa_parallele_local: 1,
-            sa_etapes: 10,
+            sa_etapes: 30,
+            autonomie: "longue".into(),
+            delegation: "auto".into(),
         }
     }
 }

@@ -84,11 +84,12 @@ pub struct Emetteur {
     compteur: Arc<AtomicU64>,
     debuts: Arc<Mutex<Vec<(u64, Instant)>>>,
     sources: Arc<Mutex<Vec<SourceWeb>>>,
+    plan_cour: Arc<Mutex<Vec<EtapePlan>>>,
 }
 
 impl Emetteur {
     pub fn new(tx: Sender<Evt>, ctx: eframe::egui::Context, conv: u64, msg: u64) -> Emetteur {
-        Emetteur { tx, ctx, conv, msg, compteur: Arc::new(AtomicU64::new(1)), debuts: Default::default(), sources: Default::default() }
+        Emetteur { tx, ctx, conv, msg, compteur: Arc::new(AtomicU64::new(1)), debuts: Default::default(), sources: Default::default(), plan_cour: Default::default() }
     }
 
     fn envoyer(&self, e: Evt) {
@@ -149,7 +150,15 @@ impl Emetteur {
         n
     }
 
+    /// La dernière liste d'étapes envoyée (vide : pas de plan).
+    pub fn plan_actuel(&self) -> Vec<EtapePlan> {
+        self.plan_cour.lock().map(|p| p.clone()).unwrap_or_default()
+    }
+
     pub fn plan(&self, etapes: Vec<EtapePlan>) {
+        if let Ok(mut p) = self.plan_cour.lock() {
+            *p = etapes.clone();
+        }
         self.envoyer(Evt::Plan { conv: self.conv, msg: self.msg, etapes });
     }
 }
