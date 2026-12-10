@@ -2054,9 +2054,10 @@ mod tests {
         assert!(est_outil_local("chercher_reglage") && est_outil_local("changer_reglage") && !est_outil_local("lancer_minuteur"));
         let noms: Vec<String> = outils_barre().iter().map(|o| nom_outil(o).to_string()).collect();
         assert!(noms.contains(&"chercher_reglage".to_string()) && noms.contains(&"changer_reglage".to_string()));
-        // la liste venue de Python reçoit les deux outils
+        // la liste venue de Python reçoit les trois outils locaux (réglages + ouvrir_studio)
+        assert!(est_outil_local("ouvrir_studio"));
         let v = avec_locaux(vec![outil("minuteur", "x")]);
-        assert_eq!(v.iter().filter(|o| est_outil_local(nom_outil(o))).count(), 2);
+        assert_eq!(v.iter().filter(|o| est_outil_local(nom_outil(o))).count(), 3);
         // python = true : exécuté ici (pas d'envoi à Python, qui ne les connaît pas)
         let r = executer("chercher_reglage", &json!({"demande": "couper la parole"}), true);
         assert!(r.dire.starts_with("Oui : dans Paramètres, page Jarvis et voix"), "{}", r.dire);

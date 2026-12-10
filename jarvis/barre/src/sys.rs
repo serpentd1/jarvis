@@ -61,14 +61,51 @@ pub fn open_url(url: &str) {
     }
 }
 
-/// Copie un texte dans le presse-papiers.
-pub fn copy_text(s: &str) {
+/// Fenêtre cachée (message-only) propriétaire du presse-papiers, créée une seule fois.
+/// Sans propriétaire, EmptyClipboard met le propriétaire à NULL et SetClipboardData échoue.
+fn clip_owner() -> HWND {
+    static OWNER: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *OWNER.get_or_init(|| unsafe {
+        CreateWindowExW(
+            0,
+            wide("STATIC").as_ptr(),
+            wide("JarvisBarrePressePapiers").as_ptr(),
+            0,
+            0,
+            0,
+            0,
+            0,
+            HWND_MESSAGE,
+            null_mut(),
+            null_mut(),
+            null(),
+        ) as usize
+    }) as HWND
+}
+
+/// Ouvre le presse-papiers (5 essais x 20 ms s'il est occupé).
+fn clip_open() -> bool {
+    let owner = clip_owner();
+    for i in 0..5 {
+        if unsafe { OpenClipboard(owner) } != 0 {
+            return true;
+        }
+        if i < 4 {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+    false
+}
+
+/// Copie un texte dans le presse-papiers. Renvoie true si la copie a réussi.
+pub fn copy_text(s: &str) -> bool {
     let w = wide(s);
     unsafe {
-        if OpenClipboard(null_mut()) == 0 {
-            return;
+        if !clip_open() {
+            return false;
         }
         EmptyClipboard();
+        let mut ok = false;
         let h = GlobalAlloc(GMEM_MOVEABLE, w.len() * 2);
         if !h.is_null() {
             let p = GlobalLock(h) as *mut u16;
@@ -78,11 +115,14 @@ pub fn copy_text(s: &str) {
                 std::ptr::copy_nonoverlapping(w.as_ptr(), p, w.len());
                 GlobalUnlock(h);
                 if SetClipboardData(13, h).is_null() {
-                    GlobalFree(h); // CF_UNICODETEXT refusé : on libère nous-mêmes
+                    GlobalFree(h); // refusé : on libère nous-mêmes
+                } else {
+                    ok = true; // le presse-papiers possède la mémoire
                 }
             }
         }
         CloseClipboard();
+        ok
     }
 }
 
@@ -492,7 +532,7 @@ pub fn mem_text() -> String {
 
 pub fn clipboard_text() -> Option<String> {
     unsafe {
-        if OpenClipboard(null_mut()) == 0 {
+        if !clip_open() {
             return None;
         }
         let mut out = None;
@@ -516,7 +556,7 @@ pub fn clipboard_text() -> Option<String> {
 /// Image du presse-papiers (capture Win+Maj+S) en niveaux de gris : (largeur, hauteur, pixels).
 pub fn clipboard_image() -> Option<(usize, usize, Vec<u8>)> {
     unsafe {
-        if OpenClipboard(null_mut()) == 0 {
+        if !clip_open() {
             return None;
         }
         let mut out = None;
@@ -881,4 +921,22 @@ pub fn compter_image() {
         };
         m.set(Some(suite));
     });
+}
+
+#[cfg(test)]
+mod tests_presse_papiers {
+    use super::*;
+
+    #[test]
+    fn copy_text_ecrit_dans_le_presse_papiers() {
+        let ancien = clipboard_text();
+        let faux = "jarvis-test-copie-é-✓";
+        assert!(copy_text(faux), "copy_text a échoué");
+        // Relecture directe via GetClipboardData(CF_UNICODETEXT)
+        let lu = clipboard_text();
+        if let Some(a) = &ancien {
+            copy_text(a); // remet l'ancien contenu texte
+        }
+        assert_eq!(lu.as_deref(), Some(faux));
+    }
 }
