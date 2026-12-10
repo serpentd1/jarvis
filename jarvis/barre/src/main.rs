@@ -359,14 +359,16 @@ impl App {
     }
 
     /// Souris sur l'île : on redessine seulement quand le bouton survolé change (lueur).
-    fn ile_survol(&mut self, x: i32, y: i32) {
+    /// Renvoie `true` quand l'élément survolé a changé (c'est le seul cas où un redessin est utile).
+    fn ile_survol(&mut self, x: i32, y: i32) -> bool {
         let effets = self.cfg.ile.effets || self.cfg.ile.g_survol;
-        let Some(st) = &mut self.ile else { return };
+        let Some(st) = &mut self.ile else { return false };
         let (fx, fy) = (x as f32, y as f32);
         let avant = st.survol;
         st.souris = Some((fx, fy));
         st.survol = st.hits.iter().rposition(|h| fx >= h.x && fx < h.x + h.w && fy >= h.y && fy < h.y + h.h);
-        let change = effets && st.survol != avant;
+        let bouge = st.survol != avant;
+        let change = effets && bouge;
         // souris sur la barre du haut de l'île : le bouton IA apparaît (réglage « au survol »)
         let (_, top) = island_draw::margins(&self.cfg.ile);
         let k = st.echelle;
@@ -376,6 +378,7 @@ impl App {
         if change || (haut_change && self.cfg.ile.ia_bouton == 0) {
             self.ile_redessin();
         }
+        bouge
     }
 
     /// Niveau de l'IA (bouton IA de l'île, Paramètres ou voix) : 0 complète, 1 semi (le modèle léger,
@@ -4404,6 +4407,7 @@ unsafe fn show_menu() {
     let cmd = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_NONOTIFY, pt.x, pt.y, 0, main, null());
     PostMessageW(main, WM_NULL, 0, 0);
     DestroyMenu(m);
+    DestroyMenu(wm); // jamais attaché à `m` : sans ça, un menu fuit à chaque clic droit
     match cmd {
         1 => {
             with_app(|a| a.open_settings());
@@ -4738,6 +4742,7 @@ unsafe extern "system" fn main_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
 
 unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
+        WM_ERASEBKGND => return 1,
         WM_SETCURSOR => {
             if with_app(|a| a.dragging() || (a.edit && !a.cfg.locked)).unwrap_or(false) {
                 SetCursor(LoadCursorW(null_mut(), IDC_SIZEALL));
@@ -4802,6 +4807,8 @@ unsafe extern "system" fn widget_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPAR
 unsafe extern "system" fn ile_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
     match msg {
+        // l'image est entièrement dessinée par nous (UpdateLayeredWindow) : Windows n'efface jamais le fond
+        WM_ERASEBKGND => return 1,
         WM_MOUSEACTIVATE => {
             // clic sur un champ de saisie : l'île prend le clavier tout de suite
             let mut pt = POINT { x: 0, y: 0 };
@@ -4837,8 +4844,10 @@ unsafe extern "system" fn ile_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM)
                 with_app(|a| a.mem_move(x, y));
             }
             let (mx, my) = xy(lp);
-            with_app(|a| a.ile_survol(mx, my));
-            with_app(|a| a.ile_mouse_move());
+            // redessin seulement quand le survol change (plus à chaque pixel parcouru : c'était le clignotement)
+            if with_app(|a| a.ile_survol(mx, my)).unwrap_or(false) {
+                with_app(|a| a.ile_mouse_move());
+            }
             return 0;
         }
         0x02A3 => {

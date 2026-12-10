@@ -116,7 +116,7 @@ fn pct_decode(s: &str) -> String {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%' && i + 2 < b.len() {
-            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+            if let Some(Ok(v)) = s.get(i + 1..i + 3).map(|h| u8::from_str_radix(h, 16)) {
                 out.push(v);
                 i += 3;
                 continue;
@@ -474,7 +474,7 @@ pub fn html_to_text(h: &str) -> String {
     let mut s = h.to_string();
     for tag in ["style", "script", "head"] {
         loop {
-            let low = s.to_lowercase();
+            let low = s.to_ascii_lowercase(); // même longueur que `s` (to_lowercase décale les octets sur « İ », « K »…)
             let Some(a) = low.find(&format!("<{tag}")) else { break };
             let end = low[a..].find(&format!("</{tag}>")).map(|e| a + e + tag.len() + 3).unwrap_or(s.len());
             s.replace_range(a..end, " ");
@@ -1043,6 +1043,21 @@ pub fn sync(ag: &ureq::Agent, vault: &Mutex<Secrets>, st: &mut State, cfg: &Sync
 #[cfg(test)]
 mod tests_ia {
     use super::*;
+
+    #[test]
+    fn pct_decode_accents_sans_panique() {
+        assert_eq!(pct_decode("a%41"), "aA");
+        assert_eq!(pct_decode("%aé"), "%aé");
+        assert_eq!(pct_decode("100%é"), "100%é");
+        assert_eq!(pct_decode("%"), "%");
+    }
+
+    #[test]
+    fn html_to_text_majuscules_speciales() {
+        // « İ » (2 octets) devient 3 octets en minuscules : les positions ne doivent pas se décaler
+        let t = html_to_text("<p>İİİ</p><style>p{color:red}</style><b>é</b>");
+        assert!(t.contains("İİİ") && t.contains('é') && !t.contains("color"));
+    }
 
     #[test]
     fn reponse_ia_nouveau_et_ancien_format() {

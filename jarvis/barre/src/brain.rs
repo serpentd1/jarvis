@@ -82,6 +82,9 @@ pub fn parse(content: &str, json: bool) -> (String, Vec<AiAction>) {
     // le JSON peut être entouré de texte ou de ```json … ```
     let j: Option<Value> = serde_json::from_str(c).ok().or_else(|| {
         let (a, b) = (c.find('{')?, c.rfind('}')?);
+        if a > b {
+            return None;
+        }
         serde_json::from_str(&c[a..=b]).ok()
     });
     let Some(j) = j else { return (c.to_string(), Vec::new()) };
@@ -130,6 +133,13 @@ pub fn parse_hhmm(s: &str) -> Option<(u32, u32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accolades_a_l_envers_sans_panique() {
+        let (t, a) = parse("} puis {", true);
+        assert_eq!(t, "} puis {");
+        assert!(a.is_empty());
+    }
 
     #[test]
     fn reponse_avec_actions() {

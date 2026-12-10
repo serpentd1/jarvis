@@ -88,7 +88,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 ARRETE.store(true, Ordering::Relaxed);
                 crate::sys::log("pilote : arrêt d'urgence demandé (raccourci)");
                 afficher(hwnd, true);
-                InvalidateRect(hwnd, null(), 1);
+                InvalidateRect(hwnd, null(), 0);
                 0
             }
             WM_TIMER => {
@@ -106,6 +106,7 @@ unsafe extern "system" fn proc_(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) ->
                 }
                 0
             }
+            WM_ERASEBKGND => 1,
             WM_PAINT => {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let dc = BeginPaint(hwnd, &mut ps);
@@ -143,7 +144,7 @@ unsafe fn afficher(hwnd: HWND, oui: bool) {
         if oui {
             ShowWindow(hwnd, SW_SHOWNOACTIVATE);
             SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
-            InvalidateRect(hwnd, null(), 1);
+            InvalidateRect(hwnd, null(), 0);
         } else {
             ShowWindow(hwnd, SW_HIDE);
         }

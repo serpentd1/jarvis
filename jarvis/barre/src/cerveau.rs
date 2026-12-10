@@ -286,6 +286,9 @@ pub fn visible(texte: &str) -> String {
 /// Renvoie les phrases et le nouvel octet de départ. `fin` : la réponse est complète, on donne le reste.
 pub fn phrases_pretes(texte: &str, depuis: usize, fin: bool) -> (Vec<String>, usize) {
     let (mut sorties, mut debut) = (Vec::new(), depuis.min(texte.len()));
+    while !texte.is_char_boundary(debut) {
+        debut -= 1;
+    }
     let reste = &texte[debut..];
     let mut precedent: Option<char> = None;
     let base = debut;
@@ -1673,6 +1676,13 @@ fn fin(reg: &Reglages, d: &Demande, texte: &str, reponse: String, resultats: Vec
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phrases_pretes_depart_au_milieu_d_un_accent() {
+        let t = "Élève très appliqué. Il travaille bien et longtemps ! Oui.";
+        let _ = phrases_pretes(t, 1, false); // l'octet 1 est au milieu de « É »
+        let _ = phrases_pretes(t, 3, true);
+    }
 
     fn outil(nom: &str, desc: &str) -> Value {
         json!({"type": "function", "function": {"name": nom, "description": desc, "parameters": {"type": "object", "properties": {}, "required": []}}})
