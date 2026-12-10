@@ -65,6 +65,7 @@ pub struct EtatReglages {
     formulaire: Option<(Automatisation, bool)>, // (brouillon, existe déjà)
     voir_executions: bool,
     instructions: Option<String>,
+    contexte_perso: Option<String>,
     sandbox_saisie: String,
     wizard_fournisseur: usize,
     wizard_cle: String,
@@ -751,6 +752,16 @@ fn page_agents(app: &mut App, ui: &mut egui::Ui, th: &Theme) {
         change |= change_deleg;
         if change {
             app.sauver_reglages();
+        }
+    });
+    ui.add_space(6.0);
+    carte(ui, th, |ui| {
+        ui.label(RichText::new("📘 Contexte perso").strong());
+        ui.label(RichText::new("Ajouté à la consigne de l'agent, en plus du guide de Jarvis (AGENTS.md, inclus dans l'application). Fichier : Jarvis\\studio\\contexte-perso.md dans AppData.").color(th.faible).size(12.5));
+        let texte = app.etat_reglages.contexte_perso.get_or_insert_with(crate::contexte::lire_perso);
+        let c = ui.add(egui::TextEdit::multiline(texte).desired_rows(6).desired_width(f32::INFINITY).font(egui::TextStyle::Monospace)).changed();
+        if c {
+            crate::contexte::ecrire_perso(texte);
         }
     });
     ui.add_space(6.0);

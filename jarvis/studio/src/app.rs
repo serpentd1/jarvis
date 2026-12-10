@@ -13,6 +13,7 @@ use crate::agents;
 use crate::automatisations::{self, Automatisation};
 use crate::autorisations::{self, Demande, Gestion, ModePermission};
 use crate::cles::Coffre;
+use crate::contexte;
 use crate::fournisseurs::{self, Fournisseur};
 use crate::markdown;
 use crate::outils::{ConfigOutils, Registre};
@@ -588,6 +589,21 @@ impl App {
             let nom = bot.as_ref().map(|b| b.nom.clone()).unwrap_or_else(|| "Jarvis".into());
             crate::pyramide::CtxNoeud::racine(p, &nom, self.tx.clone(), ctx.clone(), conv_id, id_a, self.autor.mode(), false, self.pont.clone(), stop.clone())
         });
+        // contexte du projet Jarvis (AGENTS.md) : A toujours, B pour une demande de code, rien de plus sur une petite fenêtre
+        // (ajouté APRÈS la fabrique de sous-agents : eux reçoivent la partie C, pas A ni B)
+        if mode_app == "agent" {
+            let (modele, local) = self.convs[i]
+                .messages
+                .iter()
+                .rev()
+                .find(|m| !m.modele.is_empty() && !m.secours)
+                .map(|m| (m.modele.clone(), m.local))
+                .unwrap_or_else(|| (String::new(), self.reglages.provenance == "local"));
+            let fenetre = fournisseurs::fenetre_contexte(&modele, local);
+            let derniere = historique.iter().rev().find(|m| m.0 == "user").map(|m| m.1.as_str()).unwrap_or("");
+            let code = bot.as_ref().is_some_and(|b| b.id == "code") || contexte::demande_de_code(derniere);
+            systeme.push_str(&contexte::pour_agent(fenetre, code, &contexte::lire_perso()));
+        }
         routeur::lancer(Travail {
             conv: conv_id,
             msg: id_a,

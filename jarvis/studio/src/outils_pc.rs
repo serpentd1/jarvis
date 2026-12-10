@@ -13,35 +13,57 @@ use crate::autorisations::Niveau;
 use crate::outils::{ConfigOutils, Outil};
 use crate::stockage::EtapePlan;
 
-const MAX_LECTURE: usize = 20_000;
+/// Lecture par plage : 200 lignes au plus par appel, 2 000 caractères au plus par ligne.
+const MAX_LIGNES_LECTURE: usize = 200;
+const MAX_LIGNE: usize = 2_000;
+/// `fichiers_ecrire` refuse d'écraser un fichier existant qui rétrécirait de plus de 30 % (sauf `forcer`).
+const RETRECISSEMENT_MAX: f64 = 0.30;
+/// En dessous de cette taille (octets), un fichier existant peut être réécrit librement (les petites notes).
+const TAILLE_MIN_GARDE: u64 = 200;
 const MAX_SORTIE_PS: usize = 8_000;
 
 pub fn tous(cfg: &ConfigOutils) -> Vec<Box<dyn Outil>> {
     let bac = Bac { dossiers: cfg.sandbox.iter().filter_map(|d| std::fs::canonicalize(d.trim()).ok()).collect(), libre: cfg.libre };
-    vec![
+    let mut v: Vec<Box<dyn Outil>> = vec![
         Box::new(Fichiers { bac: bac.clone(), op: Op::Lister }),
         Box::new(Fichiers { bac: bac.clone(), op: Op::Lire }),
         Box::new(Fichiers { bac: bac.clone(), op: Op::Ecrire }),
         Box::new(Fichiers { bac: bac.clone(), op: Op::Deplacer }),
-        Box::new(Fichiers { bac, op: Op::Supprimer }),
+        Box::new(Fichiers { bac: bac.clone(), op: Op::Supprimer }),
         Box::new(Ouvrir),
         Box::new(PowerShell { cfg: cfg.clone() }),
         Box::new(PlanMaj { em: cfg.em.clone() }),
         Box::new(PlanCocher { em: cfg.em.clone() }),
-    ]
+    ];
+    v.extend(crate::outils_code::tous(cfg, &bac));
+    v
 }
 
 // ---------------------------------------------------------------- bac à sable
 
 #[derive(Clone)]
-struct Bac {
+pub(crate) struct Bac {
     dossiers: Vec<PathBuf>,
     libre: bool,
 }
 
 impl Bac {
+    /// Les dossiers autorisés (déjà résolus).
+    pub(crate) fn racines(&self) -> Vec<PathBuf> {
+        self.dossiers.clone()
+    }
+
+    pub(crate) fn premier(&self) -> Option<PathBuf> {
+        self.dossiers.first().cloned()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn pour_test(dossiers: Vec<PathBuf>) -> Bac {
+        Bac { dossiers, libre: false }
+    }
+
     /// Le chemin réel, vérifié : il doit être dans un dossier du bac à sable (sauf mode Tout autoriser).
-    fn resoudre(&self, chemin: &str) -> Result<PathBuf, String> {
+    pub(crate) fn resoudre(&self, chemin: &str) -> Result<PathBuf, String> {
         let chemin = chemin.trim();
         if chemin.is_empty() {
             return Err("chemin manquant".into());
@@ -96,7 +118,7 @@ struct Fichiers {
     op: Op,
 }
 
-fn propre(p: &Path) -> String {
+pub(crate) fn propre(p: &Path) -> String {
     p.display().to_string().trim_start_matches(r"\\?\").to_string()
 }
 
@@ -113,8 +135,8 @@ impl Outil for Fichiers {
     fn description(&self) -> &str {
         match self.op {
             Op::Lister => "liste le contenu d'un dossier du bac à sable",
-            Op::Lire => "lit un fichier texte du bac à sable (20 000 caractères au plus)",
-            Op::Ecrire => "écrit (ou ajoute à) un fichier texte du bac à sable",
+            Op::Lire => "lit un fichier texte du bac à sable PAR PLAGE de lignes (debut, nb_lignes ; 200 lignes au plus par appel ; le nombre total de lignes est indiqué). Pour un gros fichier, cherche d'abord avec chercher_texte.",
+            Op::Ecrire => "crée (ou ajoute à) un fichier texte du bac à sable. Refuse d'écraser un fichier existant qui rétrécirait de plus de 30 % (sauf forcer=true). Pour modifier un fichier existant, utilise editer_fichier.",
             Op::Deplacer => "déplace ou renomme un fichier ou dossier du bac à sable",
             Op::Supprimer => "envoie un fichier ou dossier du bac à sable à la corbeille Windows",
         }
@@ -122,8 +144,9 @@ impl Outil for Fichiers {
     fn schema(&self) -> Value {
         let chemin = json!({"type": "string", "description": "chemin complet (ou relatif au premier dossier du bac à sable)"});
         match self.op {
-            Op::Lister | Op::Lire | Op::Supprimer => json!({"type": "object", "properties": {"chemin": chemin}, "required": ["chemin"]}),
-            Op::Ecrire => json!({"type": "object", "properties": {"chemin": chemin, "contenu": {"type": "string"}, "ajouter": {"type": "boolean", "description": "true pour ajouter à la fin au lieu d'écraser"}}, "required": ["chemin", "contenu"]}),
+            Op::Lister | Op::Supprimer => json!({"type": "object", "properties": {"chemin": chemin}, "required": ["chemin"]}),
+            Op::Lire => json!({"type": "object", "properties": {"chemin": chemin, "debut": {"type": "integer", "description": "première ligne à lire (à partir de 1, défaut 1)"}, "nb_lignes": {"type": "integer", "description": "nombre de lignes (200 au plus, défaut 200)"}}, "required": ["chemin"]}),
+            Op::Ecrire => json!({"type": "object", "properties": {"chemin": chemin, "contenu": {"type": "string"}, "ajouter": {"type": "boolean", "description": "true pour ajouter à la fin au lieu d'écraser"}, "forcer": {"type": "boolean", "description": "true pour écraser un fichier même s'il rétrécit de plus de 30 %"}}, "required": ["chemin", "contenu"]}),
             Op::Deplacer => json!({"type": "object", "properties": {"source": {"type": "string"}, "destination": {"type": "string"}}, "required": ["source", "destination"]}),
         }
     }
@@ -160,15 +183,29 @@ impl Outil for Fichiers {
             Op::Lire => {
                 let p = self.bac.resoudre(&texte("chemin"))?;
                 let mut b = Vec::new();
-                std::fs::File::open(&p).map_err(|e| format!("ouverture impossible : {e}"))?.take(2_000_000).read_to_end(&mut b).map_err(|e| e.to_string())?;
+                std::fs::File::open(&p).map_err(|e| format!("ouverture impossible : {e}"))?.take(20_000_000).read_to_end(&mut b).map_err(|e| e.to_string())?;
                 let t = String::from_utf8_lossy(&b).into_owned();
-                let trop = t.chars().count() > MAX_LECTURE;
-                Ok(format!("{}{}", t.chars().take(MAX_LECTURE).collect::<String>(), if trop { "\n(… tronqué)" } else { "" }))
+                let debut = args["debut"].as_u64().unwrap_or(1).max(1) as usize;
+                let nb = (args["nb_lignes"].as_u64().unwrap_or(MAX_LIGNES_LECTURE as u64) as usize).clamp(1, MAX_LIGNES_LECTURE);
+                Ok(extraire_plage(&t, debut, nb))
             }
             Op::Ecrire => {
                 let p = self.bac.resoudre(&texte("chemin"))?;
                 let c = texte("contenu");
-                if args["ajouter"].as_bool().unwrap_or(false) {
+                let ajout = args["ajouter"].as_bool().unwrap_or(false);
+                if !ajout && !args["forcer"].as_bool().unwrap_or(false) {
+                    if let Ok(m) = std::fs::metadata(&p) {
+                        if m.is_file() && m.len() >= TAILLE_MIN_GARDE && (c.len() as f64) < (m.len() as f64) * (1.0 - RETRECISSEMENT_MAX) {
+                            return Err(format!(
+                                "refusé : {} existe ({} octets) et le nouveau contenu n'en ferait que {} (plus de 30 % de moins). C'est probablement une réécriture partielle qui détruirait du code : utilise editer_fichier pour un changement ciblé, ou forcer=true pour vraiment tout remplacer. Rien n'a été écrit.",
+                                propre(&p),
+                                m.len(),
+                                c.len()
+                            ));
+                        }
+                    }
+                }
+                if ajout {
                     use std::io::Write;
                     let mut f = std::fs::OpenOptions::new().create(true).append(true).open(&p).map_err(|e| e.to_string())?;
                     f.write_all(c.as_bytes()).map_err(|e| e.to_string())?;
@@ -212,6 +249,25 @@ fn corbeille(p: &Path) -> Result<(), String> {
         return Err(format!("la corbeille a refusé l'opération (code {r:#x}) : rien n'a été supprimé"));
     }
     Ok(())
+}
+
+/// Les lignes `debut`..`debut + nb - 1` (à partir de 1), avec un en-tête qui donne la plage et le total.
+pub(crate) fn extraire_plage(t: &str, debut: usize, nb: usize) -> String {
+    let lignes: Vec<&str> = t.lines().collect();
+    let total = lignes.len();
+    if total == 0 {
+        return "(fichier vide : 0 ligne)".into();
+    }
+    if debut > total {
+        return format!("(le fichier n'a que {total} lignes : debut={debut} est après la fin)");
+    }
+    let fin = (debut + nb - 1).min(total);
+    let corps: Vec<String> = lignes[debut - 1..fin]
+        .iter()
+        .map(|l| if l.chars().count() > MAX_LIGNE { format!("{}(… ligne tronquée)", l.chars().take(MAX_LIGNE).collect::<String>()) } else { l.to_string() })
+        .collect();
+    let suite = if fin < total { format!("\n(suite : debut={})", fin + 1) } else { "\n(fin du fichier)".to_string() };
+    format!("[lignes {debut}-{fin} sur {total}]\n{}{suite}", corps.join("\n"))
 }
 
 // ---------------------------------------------------------------- ouvrir
@@ -433,7 +489,8 @@ mod tests {
         let f = bac.join("a.txt");
         // écrire et lire dans le bac
         outil(&o, "fichiers_ecrire").executer(&json!({"chemin": f.display().to_string(), "contenu": "bonjour"})).unwrap();
-        assert_eq!(outil(&o, "fichiers_lire").executer(&json!({"chemin": f.display().to_string()})).unwrap(), "bonjour");
+        let lu = outil(&o, "fichiers_lire").executer(&json!({"chemin": f.display().to_string()})).unwrap();
+        assert!(lu.starts_with("[lignes 1-1 sur 1]\nbonjour"), "{lu}");
         assert!(outil(&o, "fichiers_lister").executer(&json!({"chemin": bac.display().to_string()})).unwrap().contains("a.txt"));
         // hors du bac : refusé, y compris par « .. »
         let dehors = base.join("dehors.txt");
@@ -449,6 +506,51 @@ mod tests {
         outil(&o, "fichiers_supprimer").executer(&json!({"chemin": f.display().to_string()})).unwrap();
         assert!(!f.exists());
         assert!(outil(&o, "fichiers_supprimer").executer(&json!({"chemin": bac.display().to_string()})).is_err(), "la racine du bac ne se supprime pas");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn lecture_par_plage() {
+        let base = std::env::temp_dir().join(format!("jarvis_studio_plage_{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let f = base.join("long.txt");
+        let contenu: String = (1..=450).map(|i| format!("ligne {i} é\n")).collect();
+        std::fs::write(&f, contenu).unwrap();
+        let o = tous(&cfg(&base, false));
+        let lire = |a: Value| outil(&o, "fichiers_lire").executer(&a).unwrap();
+        let ch = f.display().to_string();
+        let r = lire(json!({"chemin": ch}));
+        assert!(r.starts_with("[lignes 1-200 sur 450]") && r.contains("ligne 200 é") && !r.contains("ligne 201 é") && r.contains("suite : debut=201"));
+        let r = lire(json!({"chemin": ch, "debut": 401, "nb_lignes": 1000}));
+        assert!(r.starts_with("[lignes 401-450 sur 450]") && r.contains("ligne 450 é") && r.contains("fin du fichier"));
+        let r = lire(json!({"chemin": ch, "debut": 10, "nb_lignes": 2}));
+        assert!(r.starts_with("[lignes 10-11 sur 450]\nligne 10 é\nligne 11 é"));
+        assert!(lire(json!({"chemin": ch, "debut": 999})).contains("450 lignes"));
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn ecrire_refuse_de_retrecir_un_fichier() {
+        let base = std::env::temp_dir().join(format!("jarvis_studio_retrecit_{}", std::process::id()));
+        std::fs::create_dir_all(&base).unwrap();
+        let f = base.join("gros.rs");
+        let ch = f.display().to_string();
+        let o = tous(&cfg(&base, false));
+        let ecrire = |c: &str, extra: Value| {
+            let mut a = json!({"chemin": ch, "contenu": c});
+            for (k, v) in extra.as_object().unwrap() {
+                a[k] = v.clone();
+            }
+            outil(&o, "fichiers_ecrire").executer(&a)
+        };
+        ecrire(&"x".repeat(1000), json!({})).unwrap(); // nouveau fichier
+        ecrire(&"y".repeat(800), json!({})).unwrap(); // 20 % de moins : accepté
+        let e = ecrire("court", json!({})).unwrap_err();
+        assert!(e.contains("refusé") && e.contains("editer_fichier"), "{e}");
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "y".repeat(800), "le fichier est intact");
+        ecrire("court", json!({"forcer": true})).unwrap();
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "court");
+        ecrire("+ajout", json!({"ajouter": true})).unwrap();
         let _ = std::fs::remove_dir_all(&base);
     }
 

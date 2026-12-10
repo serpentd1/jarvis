@@ -314,6 +314,7 @@ fn executer_enfant(c: &Arc<CtxNoeud>, id: u64, niveau: usize, chemin: &str, nom:
 Fais la tâche avec tes outils, puis termine par un RAPPORT court (10 lignes au plus) : résultat, faits vérifiés, limites. Si une action est refusée, n'insiste pas.",
         profil.systeme
     );
+    let systeme = format!("{systeme}{}", crate::contexte::pour_sous_agent());
     let message = if contexte.trim().is_empty() { format!("Tâche : {tache}\n\n(Rends un rapport COURT : quelques lignes.)") } else { format!("Tâche : {tache}\n\nContexte : {contexte}\n\n(Rends un rapport COURT : quelques lignes.)") };
     let enfant = Arc::new(CtxNoeud {
         pyr: c.pyr.clone(),

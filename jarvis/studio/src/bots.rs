@@ -353,6 +353,9 @@ pub fn supprimer_bot(id: &str) {
     let _ = std::fs::remove_file(chemin_bot(id));
 }
 
+/// Les outils ajoutés au bot « Code » (ceux qui existent déjà dans le dossier des bots les reçoivent une fois).
+const OUTILS_CODE: [&str; 5] = ["editer_fichier", "chercher_texte", "compiler_jarvis", "tester_jarvis", "guide_jarvis"];
+
 /// Tous les bots du dossier ; au tout premier lancement, les 6 bots fournis y sont écrits (puis modifiables ou supprimables).
 pub fn charger_bots() -> Vec<Bot> {
     let d = dossier_bots();
@@ -378,6 +381,19 @@ pub fn charger_bots() -> Vec<Bot> {
                 .collect()
         })
         .unwrap_or_default();
+    // une fois : le bot « Code » déjà enregistré reçoit les outils de travail sur le code (ses autres réglages ne bougent pas)
+    let marqueur_code = d.join(".outils-code-v1");
+    if !marqueur_code.exists() {
+        for b in v.iter_mut().filter(|b| b.id == "code") {
+            for o in OUTILS_CODE {
+                if !b.outils.iter().any(|x| x == o) {
+                    b.outils.push(o.to_string());
+                }
+            }
+            enregistrer_bot(b);
+        }
+        let _ = std::fs::write(&marqueur_code, "1");
+    }
     let ordre = |b: &Bot| bots_fournis().iter().position(|f| f.id == b.id).unwrap_or(usize::MAX);
     v.sort_by(|a, b| ordre(a).cmp(&ordre(b)).then(a.nom.to_lowercase().cmp(&b.nom.to_lowercase())));
     v
@@ -513,8 +529,8 @@ pub fn bots_fournis() -> Vec<Bot> {
             "💻",
             [139, 92, 246],
             "Écrit, relit et corrige du code dans tes dossiers autorisés.",
-            "Tu écris du code propre et simple. Tu lis les fichiers concernés avant de les modifier, tu expliques le changement, et tu lances les tests avec PowerShell seulement quand c'est utile.",
-            &["fichiers_lister", "fichiers_lire", "fichiers_ecrire", "powershell", "plan_maj", "plan_cocher"],
+            "Tu écris du code propre et simple. Tu cherches avec chercher_texte, tu lis par plage de lignes (jamais un gros fichier entier), tu modifies avec editer_fichier (jamais en réécrivant tout un fichier), tu compiles avec compiler_jarvis après chaque fichier puis tu testes avec tester_jarvis. Appelle guide_jarvis pour les règles du projet Jarvis.",
+            &["fichiers_lister", "fichiers_lire", "fichiers_ecrire", "editer_fichier", "chercher_texte", "compiler_jarvis", "tester_jarvis", "guide_jarvis", "powershell", "plan_maj", "plan_cocher"],
             Autonomie::Propose,
             ["Relis ce fichier et cherche les bugs", "Écris une fonction qui…", "Explique ce que fait ce code", "Ajoute des tests pour ce module"],
         ),
