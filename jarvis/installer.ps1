@@ -42,7 +42,7 @@ Etape "Test complet"
 if ($Secours) { .venv\Scripts\python.exe main.py --test }
 else {
     .venv\Scripts\python.exe -c "import aiohttp, requests, psutil, PIL"
-    foreach ($f in "JarvisVoix.exe", "runtime\onnxruntime.dll", "modeles\parakeet\encoder-model.int8.onnx") {
+    foreach ($f in "JarvisVoix.exe", "JarvisStudio.exe", "runtime\onnxruntime.dll", "modeles\parakeet\encoder-model.int8.onnx") {
         if (-not (Test-Path $f)) { Write-Host "Fichier manquant : $f" -ForegroundColor Yellow }
     }
 }

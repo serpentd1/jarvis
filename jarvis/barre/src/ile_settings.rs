@@ -329,7 +329,14 @@ pub fn change(o: &Opt, c: &mut IleCfg, dir: i32) {
         K::C(f, list) => {
             let v = f(c);
             let n = list.len().max(1) as i32;
-            *v = ((*v as i32 + dir).rem_euclid(n)) as usize;
+            if o.label == "Thème" && list.len() == crate::island_draw::ORDRE_THEMES.len() {
+                // on suit l'ordre d'affichage : Noir, Blanc, puis les autres thèmes
+                let ordre = &crate::island_draw::ORDRE_THEMES;
+                let pos = ordre.iter().position(|&j| j == *v).unwrap_or(0) as i32;
+                *v = ordre[(pos + dir).rem_euclid(n) as usize];
+            } else {
+                *v = ((*v as i32 + dir).rem_euclid(n)) as usize;
+            }
         }
     }
 }

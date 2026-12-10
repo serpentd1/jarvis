@@ -7,6 +7,10 @@ use std::time::SystemTime;
 
 use serde_json::Value;
 
+/// Indices de « Noir » et « Blanc » dans la barre (island_draw::PRESETS) : les autres thèmes gardent le même numéro dans Studio.
+const BARRE_NOIR: usize = 23;
+const BARRE_BLANC: usize = 24;
+
 fn chemin() -> Option<PathBuf> {
     let a = std::env::var_os("APPDATA")?;
     Some(PathBuf::from(a).join("Jarvis").join("barre").join("config.json"))
@@ -38,7 +42,7 @@ impl Suivi {
         let (preset, auto) = (ile["preset"].as_u64().unwrap_or(0) as usize, ile["g_auto_theme"].as_bool().unwrap_or(false));
         let (jour, nuit) = (ile["g_jour"].as_f64().unwrap_or(7.0) as f32, ile["g_nuit"].as_f64().unwrap_or(20.0) as f32);
         let change = !self.lu || preset != self.preset || auto != self.auto || jour != self.jour || nuit != self.nuit;
-        self.preset = preset.min(crate::themes::NB_JARVIS - 1);
+        self.preset = preset.min(BARRE_BLANC);
         self.auto = auto;
         self.jour = jour;
         self.nuit = nuit;
@@ -47,22 +51,32 @@ impl Suivi {
     }
 
     /// L'indice du thème à afficher maintenant (« Clair le jour, sombre la nuit » compris, comme Jarvis).
+    /// Les thèmes « Noir » et « Blanc » de la barre correspondent à ceux de Studio.
     pub fn indice(&self) -> usize {
         if !self.lu {
             return crate::themes::DEFAUT_STUDIO;
         }
-        let clair = |i: usize| crate::themes::PRESETS[i].clair;
+        let plat = self.preset >= BARRE_NOIR;
+        let clair = |i: usize| i == BARRE_BLANC || (i < BARRE_NOIR && crate::themes::PRESETS[i].clair);
+        let studio = |i: usize| match i {
+            BARRE_NOIR => crate::themes::NOIR,
+            BARRE_BLANC => crate::themes::BLANC,
+            i => i,
+        };
         if self.auto {
             let h = heure_decimale();
             let jour = h >= self.jour && h < self.nuit;
             if jour && !clair(self.preset) {
+                if plat {
+                    return crate::themes::BLANC;
+                }
                 return crate::themes::PRESETS.iter().position(|q| q.clair).unwrap_or(self.preset);
             }
             if !jour && clair(self.preset) {
-                return 0;
+                return if plat { crate::themes::NOIR } else { 0 };
             }
         }
-        self.preset
+        studio(self.preset)
     }
 }
 

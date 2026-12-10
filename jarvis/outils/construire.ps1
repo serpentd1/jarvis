@@ -52,6 +52,14 @@ if (-not (Test-Path $voix)) { Write-Host "JarvisVoix.exe introuvable après comp
 try { Copy-Item $voix "$jarvis\JarvisVoix.exe" -Force -ErrorAction Stop }
 catch { Write-Host "(jarvis\JarvisVoix.exe tourne : pas remplacé, l installeur prend la version compilée)" -ForegroundColor Yellow }
 
+Etape "Compilation de JarvisStudio.exe (Jarvis Studio : démarre avec Jarvis)"
+cargo build --release --manifest-path "$jarvis\studio\Cargo.toml"
+Verifier "JarvisStudio.exe ne compile pas"
+$studio = "$jarvis\studio\target\release\JarvisStudio.exe"
+if (-not (Test-Path $studio)) { Write-Host "JarvisStudio.exe introuvable après compilation." -ForegroundColor Red; exit 1 }
+try { Copy-Item $studio "$jarvis\JarvisStudio.exe" -Force -ErrorAction Stop }
+catch { Write-Host "(jarvis\JarvisStudio.exe tourne : pas remplacé, l'installeur prend la version compilée)" -ForegroundColor Yellow }
+
 # Fichiers qui doivent exister avant d empaqueter (sinon l installeur serait cassé sans le dire)
 foreach ($f in "runtime\onnxruntime.dll", "runtime\onnxruntime_providers_shared.dll", "runtime\espeak-ng\espeak-ng.dll",
     "runtime\espeak-ng\espeak-ng-data", "modeles\openwakeword", "modeles\vad", "modeles\parakeet\nemo128.onnx",
@@ -77,6 +85,8 @@ Copy-Item "$jarvis\extension-chrome" "$charge\extension-chrome" -Recurse
 Copy-Item $barre "$charge\JarvisBarre.exe"
 Copy-Item $voix "$charge\JarvisVoix.exe"   # à côté de Jarvis.exe : le lanceur le cherche là
 Copy-Item $fond "$charge\JarvisFond.exe"   # la barre le lance quand le fond animé est activé
+Copy-Item $studio "$charge\JarvisStudio.exe"   # Jarvis Studio : lancé avec Jarvis, trouvé par le bouton et la voix de la barre
+if (-not (Test-Path "$charge\JarvisStudio.exe")) { Write-Host "JarvisStudio.exe absent de la charge." -ForegroundColor Red; exit 1 }
 # Bibliothèques ONNX et espeak-ng (à côté de modeles\ dans le dossier installé)
 Copy-Item "$jarvis\runtime" "$charge\runtime" -Recurse
 # Petits modèles embarqués. Parakeet (encoder ~620 Mo, decoder_joint) n est PAS dans la charge : outils\telecharger_modeles.py
@@ -87,6 +97,7 @@ foreach ($f in "nemo128.onnx", "vocab.txt", "config.json") { Copy-Item "$jarvis\
 $zip = Join-Path $dist "charge.zip"
 Remove-Item $zip -ErrorAction SilentlyContinue
 Compress-Archive -Path "$charge\*" -DestinationPath $zip
+if (-not ((Get-ChildItem $charge -Filter JarvisStudio.exe))) { Write-Host "JarvisStudio.exe manque dans charge.zip." -ForegroundColor Red; exit 1 }
 Write-Host ("{0:N1} Mo à installer" -f ((Get-Item $zip).Length / 1MB))
 
 Etape "Compilation de l'installeur"

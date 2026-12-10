@@ -250,3 +250,8 @@ fermer_applis = ["discord"]
 # Obsidian (« Ouvrir un dossier comme coffre ») pour voir le graphe. Vide = Documents\Jarvis\Mémoire
 [memoire]
 coffre = ""
+
+# Jarvis Studio (JarvisStudio.exe) : démarre avec Jarvis.
+# "reduit" = réduit dans la barre des tâches, sans prendre le focus ; "ouvert" = fenêtre ouverte ; "non" = ne démarre pas.
+[studio]
+demarrage = "reduit"

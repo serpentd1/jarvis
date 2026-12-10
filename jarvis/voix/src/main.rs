@@ -190,6 +190,10 @@ fn main() {
         let cfg = ctx.cfg.clone();
         std::thread::spawn(move || lancer_barre(&cfg));
     }
+    {
+        let cfg = ctx.cfg.clone();
+        std::thread::spawn(move || lancer_studio(&cfg));
+    }
     if ctx.cfg.oui("serveur", "secours_au_demarrage") {
         let s = secours.clone();
         std::thread::spawn(move || {
@@ -203,6 +207,9 @@ fn main() {
     // « Quitter Jarvis » : l'ile et les widgets partent aussi (pas pour « Couper la voix » ni « Redemarrer »)
     if code == moteur::SORTIE_QUITTER && ctx.cfg.oui("general", "lancer_givre") && barre_exe(&ctx.cfg).is_some() {
         let _ = jarvis_registre::http::requete("POST", ctx.cfg.port_barre(), "/quitter", Some(&serde_json::json!({})), &[], std::time::Duration::from_secs(2));
+    }
+    if code == moteur::SORTIE_QUITTER {
+        fermer_studio();
     }
     std::process::exit(code);
 }
@@ -253,4 +260,62 @@ fn lancer_barre(cfg: &Config) {
         .stderr(std::process::Stdio::null())
         .creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
     let _ = c.spawn();
+}
+
+/// Jarvis Studio (JarvisStudio.exe) : a cote de Jarvis, sinon la version compilee (studio\target\release\).
+fn studio_exe(cfg: &Config) -> Option<PathBuf> {
+    [cfg.racine.join("JarvisStudio.exe"), cfg.racine.join("studio").join("target").join("release").join("JarvisStudio.exe")]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+fn fenetre_studio() -> windows_sys::Win32::Foundation::HWND {
+    let titre: Vec<u16> = "Jarvis Studio\0".encode_utf16().collect();
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), titre.as_ptr()) }
+}
+
+/// `[studio] demarrage` : "reduit" (defaut : reduit dans la barre des taches, sans prendre le focus), "ouvert" ou "non".
+/// Un seul exemplaire : rien si la fenetre « Jarvis Studio » existe deja.
+fn lancer_studio(cfg: &Config) {
+    use std::os::windows::process::CommandExt;
+    let mode = cfg.txt("studio", "demarrage").trim().to_lowercase();
+    if mode == "non" {
+        return;
+    }
+    if !fenetre_studio().is_null() {
+        return;
+    }
+    let Some(exe) = studio_exe(cfg) else {
+        info!("Studio introuvable (JarvisStudio.exe) : je continue sans lui.");
+        return;
+    };
+    info!("Je lance Jarvis Studio : {} ({})", exe.display(), if mode == "ouvert" { "ouvert" } else { "reduit" });
+    let mut c = std::process::Command::new(&exe);
+    if mode != "ouvert" {
+        c.arg("--reduit");
+    }
+    c.current_dir(exe.parent().unwrap_or(&cfg.racine))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0000_0008 | 0x0000_0200); // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+    let _ = c.spawn();
+}
+
+/// « Quitter Jarvis » : ferme Studio proprement (WM_CLOSE), puis lui laisse 3 s.
+fn fermer_studio() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
+    let h = fenetre_studio();
+    if h.is_null() {
+        return;
+    }
+    unsafe {
+        PostMessageW(h, WM_CLOSE, 0, 0);
+    }
+    for _ in 0..30 {
+        if fenetre_studio().is_null() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }

@@ -526,7 +526,14 @@ pub fn entrees(cfg: &crate::config::Config, info: &settings::Info) -> Vec<crate:
                                 let (echelle, u) = if *unite == "%" { (100.0, "%") } else { (1.0, *unite) };
                                 Genre::Nombre { val: *f(&mut ile) as f64, min: Some(*min as f64), max: Some(*max as f64), echelle, unite: u.into() }
                             }
-                            crate::ile_settings::K::C(f, list) => Genre::Choix { liste: list.iter().enumerate().map(|(j, n)| (j.to_string(), n.to_string())).collect(), actuel: f(&mut ile).to_string() },
+                            crate::ile_settings::K::C(f, list) => {
+                                let mut liste: Vec<(String, String)> = list.iter().enumerate().map(|(j, n)| (j.to_string(), n.to_string())).collect();
+                                if o.label == "Thème" && liste.len() == crate::island_draw::ORDRE_THEMES.len() {
+                                    // Noir et Blanc en tête, les autres thèmes ensuite
+                                    liste = crate::island_draw::ORDRE_THEMES.iter().map(|&j| liste[j].clone()).collect();
+                                }
+                                Genre::Choix { liste, actuel: f(&mut ile).to_string() }
+                            }
                         };
                         out.push(nouvelle(pg.nom, sec, o.label, format!("ile:{i}"), genre, valeur, true, false));
                     }

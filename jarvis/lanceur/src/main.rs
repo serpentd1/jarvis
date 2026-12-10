@@ -76,6 +76,62 @@ fn barre_exe(dossier: &std::path::Path) -> Option<PathBuf> {
         .find(|p| p.is_file())
 }
 
+/// Jarvis Studio (JarvisStudio.exe) : a cote de Jarvis.exe, sinon la version compilee (studio\target\release\).
+fn studio_exe(dossier: &std::path::Path) -> Option<PathBuf> {
+    [dossier.join("JarvisStudio.exe"), dossier.join("studio").join("target").join("release").join("JarvisStudio.exe")]
+        .into_iter()
+        .find(|p| p.is_file())
+}
+
+fn fenetre_studio() -> windows_sys::Win32::Foundation::HWND {
+    let titre = large("Jarvis Studio");
+    unsafe { windows_sys::Win32::UI::WindowsAndMessaging::FindWindowW(std::ptr::null(), titre.as_ptr()) }
+}
+
+/// Valeur de `[studio] demarrage` : config.defaut.toml puis config.toml (le dernier gagne). Defaut : "reduit".
+fn studio_demarrage(dossier: &std::path::Path) -> String {
+    let mut mode = String::from("reduit");
+    for nom in ["config.defaut.toml", "config.toml"] {
+        let Ok(texte) = std::fs::read_to_string(dossier.join(nom)) else { continue };
+        let mut dans_studio = false;
+        for ligne in texte.lines() {
+            let l = ligne.trim();
+            if l.starts_with('[') {
+                dans_studio = l.split('#').next().unwrap_or("").trim() == "[studio]";
+            } else if dans_studio {
+                if let Some((k, v)) = l.split_once('=') {
+                    if k.trim() == "demarrage" {
+                        let v = v.split('#').next().unwrap_or("").trim().trim_matches(|c| c == '"' || c == '\'');
+                        mode = v.trim().to_lowercase();
+                    }
+                }
+            }
+        }
+    }
+    mode
+}
+
+/// Meme regle que JarvisVoix : `[studio] demarrage` = reduit (defaut, argument --reduit) / ouvert / non ;
+/// un seul exemplaire (rien si la fenetre « Jarvis Studio » existe deja).
+fn lancer_studio(dossier: &std::path::Path) {
+    let mode = studio_demarrage(dossier);
+    if mode == "non" || !fenetre_studio().is_null() {
+        return;
+    }
+    let Some(exe) = studio_exe(dossier) else { return };
+    let mut c = Command::new(&exe);
+    if mode != "ouvert" {
+        c.arg("--reduit");
+    }
+    let _ = c
+        .current_dir(exe.parent().unwrap_or(dossier))
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(0x0000_0008 | 0x0000_0200) // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP
+        .spawn();
+}
+
 /// La barre tourne-t-elle ? (elle garde le verrou « JarvisBarre-instance-unique »)
 fn barre_vivante() -> bool {
     unsafe {
@@ -183,6 +239,7 @@ fn main() {
             ouvrir_grande_ile();
         } else if let Some(b) = barre_exe(&dossier) {
             let _ = Command::new(&b).current_dir(b.parent().unwrap_or(&dossier)).creation_flags(SANS_FENETRE).spawn();
+            lancer_studio(&dossier);
         }
         return;
     }
@@ -224,6 +281,7 @@ fn main() {
         if !barre_vivante() {
             if let Some(b) = barre_exe(&dossier) {
                 let _ = Command::new(&b).current_dir(b.parent().unwrap_or(&dossier)).creation_flags(SANS_FENETRE).spawn();
+                lancer_studio(&dossier);
             }
         }
         std::thread::sleep(Duration::from_secs(3));

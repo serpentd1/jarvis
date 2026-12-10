@@ -962,17 +962,23 @@ fn page_themes(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: &Theme
     ui.label(RichText::new("Galerie").strong().size(17.0));
     ui.add_space(4.0);
     let mut choix = None;
-    ui.horizontal_wrapped(|ui| {
-        for i in 0..themes::TOTAL {
-            ui.vertical(|ui| {
-                let actif = app.reglages.theme_mode != "jarvis" && app.reglages.theme_propre == i;
-                if miniature(ui, th, i, actif).clicked() {
-                    choix = Some(i);
-                }
-                ui.label(RichText::new(abreger(themes::nom_de(i), 20)).size(12.0));
-            });
-        }
-    });
+    let autres: Vec<usize> = (0..themes::TOTAL).filter(|i| !themes::PRINCIPAUX.contains(i)).collect();
+    for (titre_section, liste) in [("Principaux", themes::PRINCIPAUX.to_vec()), ("Autres thèmes", autres)] {
+        ui.add_space(6.0);
+        ui.label(RichText::new(titre_section).strong().size(15.0).color(if titre_section == "Principaux" { th.texte } else { th.faible }));
+        ui.add_space(4.0);
+        ui.horizontal_wrapped(|ui| {
+            for i in liste {
+                ui.vertical(|ui| {
+                    let actif = app.reglages.theme_mode != "jarvis" && app.reglages.theme_propre == i;
+                    if miniature(ui, th, i, actif).clicked() {
+                        choix = Some(i);
+                    }
+                    ui.label(RichText::new(abreger(themes::nom_de(i), 20)).size(12.0));
+                });
+            }
+        });
+    }
     if let Some(i) = choix {
         app.reglages.theme_mode = "propre".into();
         app.reglages.theme_propre = i;

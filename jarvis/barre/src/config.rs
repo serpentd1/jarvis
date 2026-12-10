@@ -619,7 +619,7 @@ impl Default for IleCfg {
             grande: 0,
             hide_empty_tabs: true,
             tabs_v: 2,
-            preset: 1,
+            preset: 23, // « Noir » (island_draw::NOIR)
             accent: 0,
             opacity: 0.78,
             blur: true,

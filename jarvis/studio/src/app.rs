@@ -1358,7 +1358,7 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                         if resp.hovered() {
                             ui.painter().rect_filled(rect, th.r(8), th.carte_survol);
                         }
-                        ui.painter().text(rect.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, *c, egui::FontId::monospace(13.5), th.accent_txt);
+                        ui.painter().text(rect.left_center() + egui::vec2(8.0, 0.0), egui::Align2::LEFT_CENTER, *c, egui::FontId::monospace(13.5), if th.plat { th.texte } else { th.accent_txt });
                         ui.painter().text(rect.left_center() + egui::vec2(110.0, 0.0), egui::Align2::LEFT_CENTER, *d, egui::FontId::proportional(13.0), th.faible);
                         if resp.clicked() {
                             completer = Some(c);
@@ -1375,9 +1375,9 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
             // la carte de saisie flottante
             egui::Frame::new()
                 .fill(th.carte)
-                .stroke(Stroke::new(1.0, if a_le_focus && th.effets_lumineux { th.accent } else { th.bordure }))
+                .stroke(Stroke::new(1.0, if a_le_focus && th.plat { th.focus } else if a_le_focus && th.effets_lumineux { th.accent } else { th.bordure }))
                 .corner_radius(th.r(if th.sans_bulle_ia { 20 } else { 18 }))
-                .shadow(if th.ombres_fortes { th.ombre_douce(24) } else { egui::Shadow { offset: [0, 2], blur: 8, spread: 0, color: th.ombre } })
+                .shadow(if th.ombres_fortes { th.ombre_douce(24) } else if th.plat { egui::Shadow::NONE } else { egui::Shadow { offset: [0, 2], blur: 8, spread: 0, color: th.ombre } })
                 .inner_margin(egui::Margin::symmetric(14, 10))
                 .show(ui, |ui| {
                     ui.set_width(largeur - 28.0);
@@ -1663,7 +1663,6 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
 pub fn voyant(ui: &mut egui::Ui, c: Color32) {
     let (r, _) = ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
     ui.painter().circle_filled(r.center(), 4.5, c);
-    ui.painter().circle_stroke(r.center(), 6.0, Stroke::new(1.0, c.gamma_multiply(0.4)));
 }
 
 pub fn abreger(s: &str, max: usize) -> String {
@@ -1772,7 +1771,7 @@ pub fn avatar(ui: &mut egui::Ui, th: &Theme, taille: f32, temps: f64, vivant: bo
     } else {
         p.circle_filled(c, taille * 0.5, th.carte);
         p.circle_stroke(c, taille * 0.5, Stroke::new(1.0, th.bordure));
-        p.text(c, egui::Align2::CENTER_CENTER, "J", egui::FontId::new(taille * 0.55, egui::FontFamily::Name("serif".into())), th.accent_txt);
+        p.text(c, egui::Align2::CENTER_CENTER, "J", egui::FontId::new(taille * 0.55, if th.serif { egui::FontFamily::Name("serif".into()) } else { egui::FontFamily::Proportional }), if th.plat { th.texte } else { th.accent_txt });
     }
 }
 
@@ -1826,7 +1825,7 @@ fn ecran_accueil(ui: &mut egui::Ui, th: &Theme, temps: f64, actions: &mut Vec<Ac
         } else {
             p.circle_filled(c, 34.0, th.carte);
             p.circle_stroke(c, 34.0, Stroke::new(1.0, th.bordure));
-            p.text(c, egui::Align2::CENTER_CENTER, "J", egui::FontId::new(36.0, egui::FontFamily::Name("serif".into())), th.accent_txt);
+            p.text(c, egui::Align2::CENTER_CENTER, "J", egui::FontId::new(36.0, if th.serif { egui::FontFamily::Name("serif".into()) } else { egui::FontFamily::Proportional }), if th.plat { th.texte } else { th.accent_txt });
         }
         ui.add_space(8.0);
         let titre = RichText::new("Bonjour, je suis Jarvis").size(28.0).strong();
@@ -1847,7 +1846,7 @@ fn ecran_accueil(ui: &mut egui::Ui, th: &Theme, temps: f64, actions: &mut Vec<Ac
                     let (rect, resp) = ui.allocate_exact_size(egui::vec2(l, 74.0), egui::Sense::click());
                     let f = if resp.hovered() { th.carte_survol } else { th.carte };
                     ui.painter().rect(rect, th.r(14), f, Stroke::new(1.0, if resp.hovered() { th.accent } else { th.bordure }), egui::StrokeKind::Inside);
-                    ui.painter().text(rect.left_top() + egui::vec2(16.0, 22.0), egui::Align2::LEFT_CENTER, *ic, egui::FontId::proportional(20.0), th.accent_txt);
+                    ui.painter().text(rect.left_top() + egui::vec2(16.0, 22.0), egui::Align2::LEFT_CENTER, *ic, egui::FontId::proportional(20.0), if th.plat { th.texte } else { th.accent_txt });
                     ui.painter().text(rect.left_top() + egui::vec2(46.0, 22.0), egui::Align2::LEFT_CENTER, *titre, egui::FontId::proportional(15.0), th.texte);
                     ui.painter().text(rect.left_top() + egui::vec2(46.0, 48.0), egui::Align2::LEFT_CENTER, *sous, egui::FontId::proportional(12.5), th.faible);
                     if resp.clicked() {

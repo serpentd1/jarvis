@@ -35,6 +35,16 @@ pub(crate) fn mouse(c: &Ctx, r: &R) -> (f32, f32) {
 
 /// Rectangle arrondi avec un dégradé vertical.
 pub(crate) fn vgrad(c: &mut Ctx, x: f32, y: f32, w: f32, h: f32, rad: f32, top: Rgba, bot: Rgba) {
+    // thème plat : pas de dégradé (les voiles sont supprimés, les autres deviennent un aplat)
+    if gfx::est_plat() {
+        if top.3 > 0.01 {
+            let (px, py) = (c.ox + x * c.s, c.oy + y * c.s);
+            if let Some(path) = gfx::rrect(px, py, w * c.s, h * c.s, rad * c.s, true) {
+                gfx::fill(c.pm, &path, top.mix(bot, 0.35));
+            }
+        }
+        return;
+    }
     let (px, py) = (c.ox + x * c.s, c.oy + y * c.s);
     let Some(path) = gfx::rrect(px, py, w * c.s, h * c.s, rad * c.s, true) else { return };
     let Some(sh) = LinearGradient::new(

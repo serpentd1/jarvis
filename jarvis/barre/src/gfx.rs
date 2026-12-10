@@ -63,6 +63,8 @@ pub struct Theme {
     pub rain: Rgba,
     pub snow: Rgba,
     pub gamma: f32,
+    /// Thème « plat » (Noir, Blanc) : ni dégradé, ni lueur, ni halo, ni ombre.
+    pub plat: bool,
 }
 
 impl Theme {
@@ -86,6 +88,7 @@ impl Theme {
                 rain: Rgba::rgb8(100, 200, 255),
                 snow: WHITE,
                 gamma: 0.8,
+                plat: false,
             }
         } else {
             let ink = Rgba(0.08, 0.08, 0.10, 1.0);
@@ -105,8 +108,37 @@ impl Theme {
                 rain: Rgba::rgb8(10, 132, 255),
                 snow: Rgba::rgb8(120, 170, 230),
                 gamma: 1.0,
+                plat: false,
             }
         }
+    }
+}
+
+impl Theme {
+    /// Thèmes plats « Noir » et « Blanc » : palette neutre façon Apple, aucun effet.
+    pub fn plat(dark: bool, accent: [u8; 3]) -> Theme {
+        let mut t = Theme::new(dark, accent, 1.0);
+        let hx = |v: u32| Rgba::rgb8((v >> 16) as u8, (v >> 8) as u8, v as u8);
+        t.plat = true;
+        if dark {
+            t.fg = hx(0xF5F5F7);
+            t.fg2 = hx(0xA1A1A6);
+            t.fg3 = hx(0x6E6E73);
+            t.sep = hx(0x38383A);
+            t.border = hx(0x38383A);
+            t.track = hx(0x2C2C2E);
+            t.tint = hx(0x232325);
+            t.gamma = 1.0;
+        } else {
+            t.fg = hx(0x1D1D1F);
+            t.fg2 = hx(0x6E6E73);
+            t.fg3 = hx(0x86868B);
+            t.sep = hx(0xD2D2D7);
+            t.border = hx(0xD2D2D7);
+            t.track = hx(0xF2F2F7);
+            t.tint = hx(0xFFFFFF);
+        }
+        t
     }
 }
 
@@ -351,6 +383,17 @@ impl Fonts {
 thread_local! {
     /// Thème « Rétro » : tous les rectangles arrondis deviennent des rectangles à angles droits.
     static CARRE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Thème plat (Noir, Blanc) : dégradés en aplats, ni ombre ni lueur.
+    static PLAT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Active ou coupe le rendu plat pendant le dessin de l'île.
+pub fn set_plat(oui: bool) {
+    PLAT.with(|c| c.set(oui));
+}
+
+pub fn est_plat() -> bool {
+    PLAT.with(|c| c.get())
 }
 
 /// Angles droits partout (true) pendant le dessin de l'île, ou arrondis normaux (false).
@@ -413,6 +456,10 @@ pub fn circle(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, c: Rgba) {
 }
 
 pub fn grad_fill(pm: &mut Pixmap, p: &Path, x0: f32, x1: f32, c0: Rgba, c1: Rgba) {
+    if est_plat() {
+        fill(pm, p, c1);
+        return;
+    }
     let sh = LinearGradient::new(
         Point::from_xy(x0, 0.0),
         Point::from_xy(x1.max(x0 + 0.5), 0.0),
@@ -495,7 +542,7 @@ pub struct CardStyle {
 #[allow(clippy::too_many_arguments)]
 pub fn card(pm: &mut Pixmap, m: f32, cw: f32, ch: f32, st: &CardStyle, t: &Theme, bd: Option<&Backdrop>, win: (i32, i32), s: f32) {
     let Some(path) = rrect(m, m, cw, ch, st.radius * s, st.cont) else { return };
-    if st.shadow > 0.01 {
+    if st.shadow > 0.01 && !est_plat() {
         shadow(pm, &path, 18.0 * s, 6.0 * s, 0.45 * st.shadow);
     }
     if let Some(b) = bd {

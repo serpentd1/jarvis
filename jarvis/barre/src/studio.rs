@@ -15,6 +15,10 @@ fn large(s: &str) -> Vec<u16> {
 /// Remonte depuis l'exe de la barre jusqu'au dossier `jarvis\`, puis `studio\target\release\JarvisStudio.exe`.
 /// Secours : variable JARVIS_STUDIO (chemin enregistré), puis le PATH.
 fn trouver_exe() -> Option<PathBuf> {
+    // installation : JarvisStudio.exe à côté de JarvisBarre.exe
+    if let Some(p) = std::env::current_exe().ok().and_then(|me| me.parent().map(|d| d.join(EXE))).filter(|p| p.is_file()) {
+        return Some(p);
+    }
     if let Ok(me) = std::env::current_exe() {
         for d in me.ancestors().skip(1) {
             let est_jarvis = d.file_name().map(|n| n.to_string_lossy().eq_ignore_ascii_case("jarvis")).unwrap_or(false);

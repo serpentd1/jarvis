@@ -83,6 +83,26 @@ fn polices(ctx: &egui::Context) {
     ctx.set_fonts(f);
 }
 
+/// Enveloppe de l'appli : avec `--reduit`, réduit la fenêtre dès la première image (sans prendre le focus).
+struct Enveloppe {
+    app: app::App,
+    reduire: bool,
+}
+
+impl eframe::App for Enveloppe {
+    fn ui(&mut self, root: &mut egui::Ui, frame: &mut eframe::Frame) {
+        if self.reduire {
+            self.reduire = false;
+            root.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+        }
+        self.app.ui(root, frame);
+    }
+
+    fn on_exit(&mut self, gl: Option<&eframe::glow::Context>) {
+        self.app.on_exit(gl);
+    }
+}
+
 fn main() -> eframe::Result {
     // mode test sans interface : JarvisStudio.exe --test "message"
     let args: Vec<String> = std::env::args().collect();
@@ -106,13 +126,19 @@ fn main() -> eframe::Result {
         test_cli::lancer(&args[2..].join(" "));
         return Ok(());
     }
+    // `--reduit` : démarre réduit dans la barre des tâches, sans prendre le focus (lancé avec Jarvis)
+    let reduit = args.iter().any(|a| a == "--reduit");
+    let mut fenetre = egui::ViewportBuilder::default()
+        .with_title("Jarvis Studio")
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([760.0, 480.0])
+        .with_decorations(true)
+        .with_resizable(true);
+    if reduit {
+        fenetre = fenetre.with_active(false);
+    }
     let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_title("Jarvis Studio")
-            .with_inner_size([1280.0, 800.0])
-            .with_min_inner_size([760.0, 480.0])
-            .with_decorations(true)
-            .with_resizable(true),
+        viewport: fenetre,
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
@@ -134,7 +160,7 @@ fn main() -> eframe::Result {
                     a.envoyer_au_demarrage(&cc.egui_ctx, &t);
                 }
             }
-            Ok(Box::new(a))
+            Ok(Box::new(Enveloppe { app: a, reduire: reduit }))
         }),
     )
 }

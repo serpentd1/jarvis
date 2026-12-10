@@ -58,12 +58,17 @@ pub const PRESETS: [Preset; 25] = [
 /// Combien de thèmes viennent de Jarvis (les suivants sont propres à Studio).
 pub const NB_JARVIS: usize = 23;
 /// Le thème par défaut de Studio quand il n'a pas de thème Jarvis à suivre.
-pub const DEFAUT_STUDIO: usize = 23;
+pub const DEFAUT_STUDIO: usize = NOIR;
 /// « Neutre Claude » : clair, sombre, et « suivre le mode clair/sombre de Windows ».
 pub const NEUTRE_CLAIR: usize = 25;
 pub const NEUTRE_SOMBRE: usize = 26;
 pub const NEUTRE_AUTO: usize = 27;
-pub const TOTAL: usize = 28;
+/// Les deux thèmes principaux : plats, neutres, sans dégradé ni lueur. « Noir » est le thème par défaut.
+pub const NOIR: usize = 28;
+pub const BLANC: usize = 29;
+pub const TOTAL: usize = 30;
+/// Thèmes mis en avant dans la galerie (section « Principaux »).
+pub const PRINCIPAUX: [usize; 2] = [NOIR, BLANC];
 
 #[derive(Clone, Copy)]
 pub struct Theme {
@@ -112,6 +117,10 @@ pub struct Theme {
     pub serif: bool,
     /// Largeur maximale de la colonne de lecture.
     pub colonne: f32,
+    /// Thèmes « Noir » et « Blanc » : plats, sans aucun effet.
+    pub plat: bool,
+    /// Couleur du focus, de la sélection et des liens (bleu Apple pour Noir et Blanc, l'accent lisible sinon).
+    pub focus: Color32,
 }
 
 // ------------------------------------------------------------ outils de couleur
@@ -178,6 +187,8 @@ impl Theme {
         match indice {
             NEUTRE_CLAIR => Theme::neutre(false, NEUTRE_CLAIR),
             NEUTRE_SOMBRE => Theme::neutre(true, NEUTRE_SOMBRE),
+            NOIR => Theme::plat(true, NOIR),
+            BLANC => Theme::plat(false, BLANC),
             NEUTRE_AUTO => {
                 let mut t = Theme::neutre(windows_sombre(), NEUTRE_AUTO);
                 t.nom = "Neutre Claude (suivre Windows)";
@@ -276,6 +287,8 @@ impl Theme {
             sans_bulle_ia: false,
             serif: false,
             colonne: 860.0,
+            plat: false,
+            focus: accent_txt,
         }
     }
 
@@ -295,7 +308,7 @@ impl Theme {
         let mut v = if self.sombre { egui::Visuals::dark() } else { egui::Visuals::light() };
         let milieu = melange(self.fond, self.fond2, 0.5);
         v.panel_fill = Color32::TRANSPARENT;
-        v.window_fill = melange(milieu, if self.sombre { Color32::BLACK } else { Color32::WHITE }, 0.25);
+        v.window_fill = if self.plat { self.carte } else { melange(milieu, if self.sombre { Color32::BLACK } else { Color32::WHITE }, 0.25) };
         v.window_stroke = Stroke::new(1.0, self.bordure);
         v.window_corner_radius = self.r(16);
         v.window_shadow = self.ombre_douce(30);
@@ -305,8 +318,9 @@ impl Theme {
         v.hyperlink_color = self.accent_txt;
         v.warn_fg_color = self.avert;
         v.error_fg_color = self.danger;
-        v.selection.bg_fill = Color32::from_rgba_unmultiplied(self.accent.r(), self.accent.g(), self.accent.b(), 90);
-        v.selection.stroke = Stroke::new(1.0, self.accent_txt);
+        let sel = if self.plat { self.focus } else { self.accent };
+        v.selection.bg_fill = Color32::from_rgba_unmultiplied(sel.r(), sel.g(), sel.b(), 90);
+        v.selection.stroke = Stroke::new(1.0, if self.plat { self.focus } else { self.accent_txt });
         v.override_text_color = None;
         let rad = self.r(10);
         for w in [&mut v.widgets.noninteractive, &mut v.widgets.inactive, &mut v.widgets.hovered, &mut v.widgets.active, &mut v.widgets.open] {
@@ -322,9 +336,9 @@ impl Theme {
         v.widgets.inactive.fg_stroke = Stroke::new(1.0, self.texte);
         v.widgets.hovered.bg_fill = self.carte_survol;
         v.widgets.hovered.weak_bg_fill = self.carte_survol;
-        v.widgets.hovered.bg_stroke = Stroke::new(1.0, self.accent);
+        v.widgets.hovered.bg_stroke = Stroke::new(1.0, if self.plat { self.bordure } else { self.accent });
         v.widgets.hovered.fg_stroke = Stroke::new(1.5, self.texte);
-        v.widgets.hovered.expansion = 1.0;
+        v.widgets.hovered.expansion = if self.plat { 0.0 } else { 1.0 };
         v.widgets.active.bg_fill = self.accent;
         v.widgets.active.weak_bg_fill = Color32::from_rgba_unmultiplied(self.accent.r(), self.accent.g(), self.accent.b(), 70);
         v.widgets.active.bg_stroke = Stroke::new(1.0, self.accent);
@@ -569,6 +583,71 @@ impl Theme {
             sans_bulle_ia: true,
             serif: true,
             colonne: 740.0,
+            plat: false,
+            focus: ajuster(accent, &surfaces, vers_clair, 4.6),
+        }
+    }
+}
+
+// ------------------------------------------------------------ Noir et Blanc (neutres, totalement plats, façon Apple)
+
+impl Theme {
+    fn plat(sombre: bool, indice: usize) -> Theme {
+        // (fond, latéral, carte, survol, bordure, texte, secondaire, discret, accent des boutons, texte du bouton, survol du bouton, lien, code)
+        let (fond, lateral, carte, survol, bord, texte, second, discret, bouton, sur_bouton, bouton_surv, lien, code) = if sombre {
+            (0x161617, 0x1C1C1E, 0x232325, 0x2C2C2E, 0x38383A, 0xF5F5F7, 0xA1A1A6, 0x6E6E73, 0xF5F5F7, 0x000000, 0xFFFFFF, 0x0A84FF, 0x1C1C1E)
+        } else {
+            (0xFFFFFF, 0xF5F5F7, 0xFFFFFF, 0xF2F2F7, 0xD2D2D7, 0x1D1D1F, 0x6E6E73, 0x86868B, 0x1D1D1F, 0xFFFFFF, 0x3A3A3C, 0x007AFF, 0xF5F5F7)
+        };
+        let (fond, lateral, carte, survol, bord, texte, second, discret, bouton, sur_bouton, bouton_surv, lien, code) = (
+            hx(fond), hx(lateral), hx(carte), hx(survol), hx(bord), hx(texte), hx(second), hx(discret), hx(bouton), hx(sur_bouton), hx(bouton_surv), hx(lien), hx(code),
+        );
+        let bulle = if sombre { survol } else { hx(0xF2F2F7) };
+        let surfaces = [fond, lateral, carte, survol, bulle, code];
+        let vers_clair = sombre;
+        let (ok, danger, avert) = if sombre { (0x30D158, 0xFF453A, 0xFF9F0A) } else { (0x34C759, 0xFF3B30, 0xFF9500) };
+        let lien = ajuster(lien, &surfaces, vers_clair, 4.6);
+        Theme {
+            indice,
+            nom: if sombre { "Noir" } else { "Blanc" },
+            sombre,
+            carre: false,
+            verre: false,
+            opaque: true,
+            deco: 0,
+            rayon: 12,
+            fond,
+            fond2: fond,
+            panneau: lateral,
+            carte,
+            carte_survol: survol,
+            bulle_user: bulle,
+            texte_user: texte,
+            bulle_ia: fond,
+            texte,
+            faible: ajuster(discret, &surfaces, vers_clair, 4.6),
+            accent: bouton,
+            accent_txt: lien,
+            texte_sur_accent: sur_bouton,
+            accent2: ajuster(second, &surfaces, vers_clair, 4.6),
+            bordure: bord,
+            code,
+            ombre: Color32::TRANSPARENT,
+            succes: ajuster(hx(ok), &surfaces, vers_clair, 4.6),
+            avert: ajuster(hx(avert), &surfaces, vers_clair, 4.6),
+            danger: ajuster(hx(danger), &surfaces, vers_clair, 4.6),
+            libre_fond: Color32::from_rgb(176, 22, 38),
+            libre_texte: Color32::WHITE,
+            secondaire: ajuster(second, &surfaces, vers_clair, 4.6),
+            accent_survol: bouton_surv,
+            effets_lumineux: false,
+            degrades: false,
+            ombres_fortes: false,
+            sans_bulle_ia: true,
+            serif: false,
+            colonne: 820.0,
+            plat: true,
+            focus: lien,
         }
     }
 }

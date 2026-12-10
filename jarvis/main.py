@@ -210,6 +210,8 @@ class Jarvis:
                 log.exception("icône indisponible")
         if g["lancer_givre"]:
             threading.Thread(target=self.givre.lancer, args=(g["givre_exe"], g["givre_arguments"]), daemon=True).start()
+            from core import studio
+            threading.Thread(target=studio.lancer, args=(self.cfg,), daemon=True).start()
         self.charger_cerveau()
         try:
             self.charger_voix()
@@ -235,6 +237,8 @@ class Jarvis:
                 self.micro.arreter()
             if avec_barre and not self.etat.redemarrer and not self.etat.couper_voix:
                 self.givre.quitter()          # « Quitter Jarvis » : l'île et les widgets partent aussi
+                from core import studio
+                studio.fermer()
         if self.etat.couper_voix:
             log.info("Voix coupée : la barre reste, Jarvis.exe attend qu'elle la rallume.")
             return CODE_SANS_VOIX
@@ -288,6 +292,8 @@ class Jarvis:
                 log.exception("icône indisponible")
         if g["lancer_givre"]:
             threading.Thread(target=self.givre.lancer, args=(g["givre_exe"], g["givre_arguments"]), daemon=True).start()
+            from core import studio
+            threading.Thread(target=studio.lancer, args=(self.cfg,), daemon=True).start()
         self.charger_cerveau()
         threading.Thread(target=self._envoyer_annonces, daemon=True, name="annonces-vers-voix").start()
         if self.args.lanceur:
@@ -304,6 +310,8 @@ class Jarvis:
             voix.quitter()                 # JarvisVoix s'arrête avec nous (le lanceur l'arrête aussi, au cas où)
             if avec_barre and not self.etat.redemarrer and not self.etat.couper_voix:
                 self.givre.quitter()
+                from core import studio
+                studio.fermer()
         if self.etat.couper_voix:
             log.info("Voix coupée : la barre reste, Jarvis.exe attend qu'elle la rallume.")
             return CODE_SANS_VOIX

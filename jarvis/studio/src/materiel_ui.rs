@@ -134,7 +134,8 @@ pub fn animation_scan(ui: &mut egui::Ui, th: &Theme, temps: f64) {
         p.circle_stroke(c, *rayon, Stroke::new(1.0, th.accent.gamma_multiply(0.25 + 0.1 * k as f32)));
     }
     let a = (temps * 2.6) as f32;
-    for i in 0..14 {
+    // thème plat : un seul trait fixe, pas de traînée dégradée
+    for i in 0..(if th.effets_lumineux { 14 } else { 1 }) {
         let ai = a - i as f32 * 0.09;
         let f = 1.0 - i as f32 / 14.0;
         p.line_segment([c, c + vec2(ai.cos(), ai.sin()) * 50.0], Stroke::new(2.0, th.accent.gamma_multiply(0.55 * f)));

@@ -32,41 +32,52 @@ pub struct Preset {
     pub carre: bool,
     /// Effet verre poli : liseré brillant sur le bord et reflet en haut (« Cristal », « Graphite »).
     pub verre: bool,
+    /// Thème totalement plat (« Noir », « Blanc ») : aucun dégradé, lueur, halo, ombre ni reflet.
+    pub plat: bool,
 }
 
-pub const PRESETS: [Preset; 23] = [
-    Preset { name: "Nuit", c0: [10, 10, 12], c1: [26, 26, 32], accent: [52, 199, 89], light: false, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Verre", c0: [22, 24, 34], c1: [44, 48, 66], accent: [120, 180, 255], light: false, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Aurore", c0: [18, 12, 44], c1: [8, 74, 84], accent: [110, 240, 190], light: false, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Océan", c0: [4, 24, 54], c1: [0, 86, 130], accent: [90, 200, 250], light: false, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Forêt", c0: [10, 32, 18], c1: [38, 72, 36], accent: [150, 225, 100], light: false, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Coucher de soleil", c0: [72, 16, 52], c1: [172, 72, 30], accent: [255, 175, 70], light: false, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Bonbon", c0: [92, 30, 102], c1: [40, 62, 142], accent: [255, 130, 210], light: false, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Néon", c0: [6, 4, 14], c1: [24, 6, 38], accent: [0, 255, 210], light: false, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Clair", c0: [248, 248, 252], c1: [226, 230, 244], accent: [10, 132, 255], light: true, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Café", c0: [40, 28, 20], c1: [74, 52, 36], accent: [235, 180, 120], light: false, deco: 0, opaque: false, carre: false, verre: false },
+/// Indices de « Noir » et « Blanc » dans PRESETS (ajoutés à la fin : les anciens réglages restent valables).
+pub const NOIR: usize = 23;
+pub const BLANC: usize = 24;
+/// Ordre d'affichage des thèmes : Noir et Blanc d'abord, puis les autres.
+pub const ORDRE_THEMES: [usize; 25] = [23, 24, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22];
+
+pub const PRESETS: [Preset; 25] = [
+    Preset { name: "Nuit", c0: [10, 10, 12], c1: [26, 26, 32], accent: [52, 199, 89], light: false, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Verre", c0: [22, 24, 34], c1: [44, 48, 66], accent: [120, 180, 255], light: false, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Aurore", c0: [18, 12, 44], c1: [8, 74, 84], accent: [110, 240, 190], light: false, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Océan", c0: [4, 24, 54], c1: [0, 86, 130], accent: [90, 200, 250], light: false, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Forêt", c0: [10, 32, 18], c1: [38, 72, 36], accent: [150, 225, 100], light: false, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Coucher de soleil", c0: [72, 16, 52], c1: [172, 72, 30], accent: [255, 175, 70], light: false, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Bonbon", c0: [92, 30, 102], c1: [40, 62, 142], accent: [255, 130, 210], light: false, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Néon", c0: [6, 4, 14], c1: [24, 6, 38], accent: [0, 255, 210], light: false, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Clair", c0: [248, 248, 252], c1: [226, 230, 244], accent: [10, 132, 255], light: true, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Café", c0: [40, 28, 20], c1: [74, 52, 36], accent: [235, 180, 120], light: false, deco: 0, opaque: false, carre: false, verre: false, plat: false },
     // 1.4 : dix thèmes de plus
-    Preset { name: "Neutre", c0: [36, 36, 38], c1: [54, 54, 58], accent: [152, 152, 160], light: false, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Pomme clair", c0: [246, 246, 248], c1: [234, 234, 239], accent: [0, 113, 227], light: true, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Pomme sombre", c0: [28, 28, 30], c1: [44, 44, 46], accent: [10, 132, 255], light: false, deco: 0, opaque: false, carre: false, verre: false },
-    Preset { name: "Noël", c0: [110, 14, 24], c1: [14, 74, 40], accent: [255, 210, 90], light: false, deco: 1, opaque: false, carre: false, verre: false },
-    Preset { name: "Halloween", c0: [24, 10, 34], c1: [84, 32, 6], accent: [255, 140, 20], light: false, deco: 2, opaque: false, carre: false, verre: false },
-    Preset { name: "Glace", c0: [226, 242, 252], c1: [188, 218, 242], accent: [0, 138, 206], light: true, deco: 3, opaque: false, carre: false, verre: false },
-    Preset { name: "Sakura", c0: [255, 232, 241], c1: [246, 200, 220], accent: [214, 64, 124], light: true, deco: 4, opaque: false, carre: false, verre: false },
-    Preset { name: "Plage", c0: [0, 92, 124], c1: [18, 150, 158], accent: [255, 214, 110], light: false, deco: 5, opaque: false, carre: false, verre: false },
-    Preset { name: "Galaxie", c0: [8, 6, 30], c1: [44, 16, 78], accent: [186, 146, 255], light: false, deco: 6, opaque: false, carre: false, verre: false },
-    Preset { name: "Rétro 80", c0: [26, 6, 46], c1: [96, 12, 84], accent: [255, 64, 196], light: false, deco: 7, opaque: false, carre: true, verre: false },
+    Preset { name: "Neutre", c0: [36, 36, 38], c1: [54, 54, 58], accent: [152, 152, 160], light: false, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Pomme clair", c0: [246, 246, 248], c1: [234, 234, 239], accent: [0, 113, 227], light: true, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Pomme sombre", c0: [28, 28, 30], c1: [44, 44, 46], accent: [10, 132, 255], light: false, deco: 0, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Noël", c0: [110, 14, 24], c1: [14, 74, 40], accent: [255, 210, 90], light: false, deco: 1, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Halloween", c0: [24, 10, 34], c1: [84, 32, 6], accent: [255, 140, 20], light: false, deco: 2, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Glace", c0: [226, 242, 252], c1: [188, 218, 242], accent: [0, 138, 206], light: true, deco: 3, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Sakura", c0: [255, 232, 241], c1: [246, 200, 220], accent: [214, 64, 124], light: true, deco: 4, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Plage", c0: [0, 92, 124], c1: [18, 150, 158], accent: [255, 214, 110], light: false, deco: 5, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Galaxie", c0: [8, 6, 30], c1: [44, 16, 78], accent: [186, 146, 255], light: false, deco: 6, opaque: false, carre: false, verre: false, plat: false },
+    Preset { name: "Rétro 80", c0: [26, 6, 46], c1: [96, 12, 84], accent: [255, 64, 196], light: false, deco: 7, opaque: false, carre: true, verre: false, plat: false },
     // 1.5 : sombre sans transparence, et deux thèmes « verre poli »
-    Preset { name: "Noir total", c0: [0, 0, 0], c1: [10, 10, 12], accent: [120, 160, 255], light: false, deco: 0, opaque: true, carre: false, verre: false },
-    Preset { name: "Cristal", c0: [252, 252, 254], c1: [234, 238, 246], accent: [0, 122, 255], light: true, deco: 0, opaque: false, carre: false, verre: true },
-    Preset { name: "Graphite", c0: [28, 28, 31], c1: [46, 46, 52], accent: [10, 132, 255], light: false, deco: 0, opaque: false, carre: false, verre: true },
+    Preset { name: "Noir total", c0: [0, 0, 0], c1: [10, 10, 12], accent: [120, 160, 255], light: false, deco: 0, opaque: true, carre: false, verre: false, plat: false },
+    Preset { name: "Cristal", c0: [252, 252, 254], c1: [234, 238, 246], accent: [0, 122, 255], light: true, deco: 0, opaque: false, carre: false, verre: true, plat: false },
+    Preset { name: "Graphite", c0: [28, 28, 31], c1: [46, 46, 52], accent: [10, 132, 255], light: false, deco: 0, opaque: false, carre: false, verre: true, plat: false },
+    // plats, neutres façon Apple : « Noir » (par défaut) et « Blanc »
+    Preset { name: "Noir", c0: [22, 22, 23], c1: [22, 22, 23], accent: [10, 132, 255], light: false, deco: 0, opaque: true, carre: false, verre: false, plat: true },
+    Preset { name: "Blanc", c0: [255, 255, 255], c1: [255, 255, 255], accent: [0, 122, 255], light: true, deco: 0, opaque: true, carre: false, verre: false, plat: true },
 ];
 
 /// Noms des thèmes (réglage « Thème »), dans l'ordre de PRESETS.
-pub const PRESET_NAMES: [&str; 23] = [
+pub const PRESET_NAMES: [&str; 25] = [
     "Nuit", "Verre", "Aurore", "Océan", "Forêt", "Coucher de soleil", "Bonbon", "Néon", "Clair", "Café",
     "Neutre", "Pomme clair", "Pomme sombre", "Noël", "Halloween", "Glace", "Sakura", "Plage", "Galaxie", "Rétro 80",
-    "Noir total", "Cristal", "Graphite",
+    "Noir total", "Cristal", "Graphite", "Noir", "Blanc",
 ];
 
 pub const ACCENT_NAMES: [&str; 10] = ["Celle du thème", "Celle de Jarvis", "Vert", "Bleu", "Violet", "Rose", "Orange", "Rouge", "Jaune", "Turquoise"];
@@ -158,12 +169,15 @@ pub(crate) fn preset(c: &IleCfg) -> &'static Preset {
         let h = n.hour() as f32 + n.minute() as f32 / 60.0;
         let jour = h >= c.g_jour && h < c.g_nuit;
         if jour && !p.light {
+            if p.plat {
+                return &PRESETS[BLANC];
+            }
             if let Some(q) = PRESETS.iter().find(|q| q.light) {
                 return q;
             }
         }
         if !jour && p.light {
-            return &PRESETS[0];
+            return if p.plat { &PRESETS[NOIR] } else { &PRESETS[0] };
         }
     }
     p
@@ -187,6 +201,9 @@ pub(crate) fn theme(r: &R) -> Theme {
     let c = r.c();
     // fonds sombres de la grande appli : texte clair même avec un thème clair
     let sombre = !preset(c).light || (crate::island_big::is_big(r) && matches!(c.g_fond, 1 | 3 | 4 | 5 | 6));
+    if preset(c).plat {
+        return Theme::plat(!preset(c).light,[f(a.0), f(a.1), f(a.2)]);
+    }
     Theme::new(sombre, [f(a.0), f(a.1), f(a.2)], 0.4)
 }
 
@@ -230,7 +247,8 @@ pub(crate) fn impression_dans_pilule(r: &R) -> bool {
 
 /// Marges autour de la pilule (zone qui capte la souris, ombre, lueur) et décalage du haut.
 pub(crate) fn margins(c: &IleCfg) -> (f32, f32) {
-    let m = c.hover_zone.max(if c.shadow { 18.0 } else { 4.0 }).max(if c.glow { 14.0 } else { 0.0 });
+    let plat = preset(c).plat;
+    let m = c.hover_zone.max(if c.shadow && !plat { 18.0 } else { 4.0 }).max(if c.glow && !plat { 14.0 } else { 0.0 });
     let top = if c.pet > 0 { c.top_margin.max(18.0) } else { c.top_margin };
     (m, top)
 }
@@ -556,16 +574,18 @@ pub fn render(r: &R) -> Option<(Pixmap, i32, i32, Vec<Hit>)> {
     impl Drop for FinCarre {
         fn drop(&mut self) {
             gfx::carre(false);
+            gfx::set_plat(false);
         }
     }
     gfx::carre(p.carre);
+    gfx::set_plat(p.plat);
     let _fin_carre = FinCarre;
     let rad = if p.carre { 0.0 } else { if big && c.g_arrondi > 0.0 { c.g_arrondi } else { c.radius }.min(gh / 2.0) * s };
     let (px, py, pw, ph) = (m * s, top * s, gw * s, gh * s);
     // masque de la forme (pour le fond et pour découper le contenu), gardé tant que la forme ne change pas
     let masque = masque_forme(pm.width(), pm.height(), px, py, pw, ph, rad)?;
     // ombre : des anneaux de plus en plus transparents (avant : 7 formes pleines repeintes sur toute la surface)
-    if c.shadow {
+    if c.shadow && !p.plat {
         let a = |i: usize| 0.045 * (1.0 - i as f32 / 8.0);
         for i in 0..=7usize {
             // l'opacité de toutes les anciennes formes qui recouvraient cet anneau
@@ -576,7 +596,7 @@ pub fn render(r: &R) -> Option<(Pixmap, i32, i32, Vec<Hit>)> {
             }
         }
     }
-    if c.glow {
+    if c.glow && !p.plat {
         let a = accent(r);
         for i in 1..=6 {
             let e = i as f32 * 1.8 * s;
@@ -597,7 +617,7 @@ pub fn render(r: &R) -> Option<(Pixmap, i32, i32, Vec<Hit>)> {
         op = 1.0;
     }
     let (mut c0, mut c1) = (Rgba::from(p.c0).a(op), Rgba::from(p.c1).a(op));
-    let mut degrade = c.gradient;
+    let mut degrade = c.gradient && !p.plat;
     if big && c.g_fond > 0 && !p.opaque {
         let mix = |a: Rgba, b: Rgba, k: f32| Rgba(a.0 + (b.0 - a.0) * k, a.1 + (b.1 - a.1) * k, a.2 + (b.2 - a.2) * k, op);
         let noir = Rgba(0.0, 0.0, 0.0, 1.0);
@@ -631,13 +651,13 @@ pub fn render(r: &R) -> Option<(Pixmap, i32, i32, Vec<Hit>)> {
         if let Some(hp) = gfx::rrect(px + rad * 0.5, py + 1.0 * s, pw - rad, 1.4 * s, 0.7 * s, false) {
             gfx::fill(&mut pm, &hp, WHITE.a(if p.light { 0.95 } else { 0.30 }));
         }
-    } else if flou || op < 0.95 {
+    } else if !p.plat && (flou || op < 0.95) {
         // reflet en haut (effet verre)
         if let Some(hp) = gfx::rrect(px + rad * 0.6, py + 1.0 * s, pw - rad * 1.2, 1.2 * s, 0.6 * s, false) {
             gfx::fill(&mut pm, &hp, WHITE.a(if p.light { 0.5 } else { 0.14 }));
         }
     }
-    if c.rainbow {
+    if c.rainbow && !p.plat {
         rainbow_border(&mut pm, px, py, pw, ph, rad, r.t(), s);
     } else if big && c.g_bord {
         if let Some(bp) = gfx::rrect(px + 0.75, py + 0.75, pw - 1.5, ph - 1.5, (rad - 0.75).max(0.0), true) {
@@ -691,7 +711,7 @@ pub fn render(r: &R) -> Option<(Pixmap, i32, i32, Vec<Hit>)> {
         confetti(&mut pm, t0.elapsed().as_secs_f32(), s);
     }
     // idée 15 : une lueur sur le bouton survolé ; idée 14 : une onde de lumière là où on clique
-    if c.effets && matches!(mode, Mode::Main | Mode::View) {
+    if c.effets && !p.plat && matches!(mode, Mode::Main | Mode::View) {
         let col = accent(r);
         let aire = pm.width() as f32 * pm.height() as f32;
         if let Some((mx, my)) = r.st.souris {
