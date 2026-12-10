@@ -123,6 +123,10 @@ pub struct App {
     pub nav: crate::navmodeles_ui::EtatNav,
     pub pc: crate::materiel_ui::EtatPc,
     pub tuto: crate::tuto_nvidia::EtatTuto,
+    /// Pont avec le serveur « API Studio » (bouton « Agent » de la barre).
+    pub(crate) api: crate::api_app::EtatApi,
+    /// La dictée vocale du bouton micro.
+    pub(crate) dictee: crate::dictee::Dictee,
 }
 
 impl App {
@@ -207,6 +211,8 @@ impl App {
             nav: Default::default(),
             pc: Default::default(),
             tuto: Default::default(),
+            api: Default::default(),
+            dictee: Default::default(),
         };
         app.initialiser_bots();
         app.pc_scanner(ctx);
@@ -414,7 +420,7 @@ impl App {
         }
     }
 
-    fn reflexion_choisie(&self) -> Reflexion {
+    pub(crate) fn reflexion_choisie(&self) -> Reflexion {
         Reflexion::depuis(&self.reglages.reflexion)
     }
 
@@ -538,6 +544,10 @@ impl App {
         };
         if a_des_sous_agents {
             systeme.push_str("\n\nDes sous-agents (bots) ont reçu des sous-tâches : leurs résultats apparaissent dans la conversation sous la forme « [Résultat du sous-agent …] ». Synthétise-les pour l'utilisateur sans refaire leur travail.");
+        }
+        if let Some(c) = self.api.consigne.take() {
+            systeme.push_str("\n\n");
+            systeme.push_str(&c);
         }
         let (mode, mode_app, reflexion) = match (auto, &bot) {
             (Some(a), _) => a,
@@ -833,7 +843,10 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                     if niveau == autorisations::Niveau::Dangereux && self.autor.mode() == ModePermission::Demander && self.bots.conseil.as_ref().is_none_or(|c| !c.ouvert || c.avis.iter().all(|a| a.is_some())) {
                         self.convoquer_conseil(ctx, &format!("Un agent veut exécuter l'action dangereuse « {outil} » : {detail}. Faut-il l'autoriser ?"));
                     }
-                    self.autor.soumettre(Demande { outil, niveau, detail, reponse: Some(reponse) });
+                    let uid = self.id_unique();
+                    let (outil_api, detail_api) = (outil.clone(), detail.clone());
+                    self.autor.soumettre(Demande { id: uid, outil, niveau, detail, reponse: Some(reponse) });
+                    self.api_accord_demande(uid, &outil_api, &detail_api);
                 }
                 Evt::Bot(b) => self.traiter_bot(ctx, b),
             }
@@ -841,6 +854,7 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
     }
 
     fn fin(&mut self, ctx: &egui::Context, conv: u64, msg: u64, interrompu: bool, plan: bool) {
+        self.api_fin(ctx, conv, msg, interrompu);
         let mut tokens_sortie = 0usize;
         let mut fournisseur = String::new();
         let mut secours = false;
@@ -1293,6 +1307,14 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
     fn zone_saisie(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
         let th = self.theme;
         let travaille = self.generation.is_some();
+        // dictée : le texte transcrit est inséré à la position du curseur (jamais envoyé tout seul)
+        if let Some(t) = self.dictee.sondage() {
+            crate::dictee::appliquer(ctx, egui::Id::new("saisie_chat"), &mut self.saisie, &t);
+            self.focus_saisie = true;
+        }
+        if self.dictee.etat() != crate::dictee::EtatDictee::Repos {
+            ctx.request_repaint_after(Duration::from_millis(80));
+        }
         ui.add_space(8.0);
         let largeur = ui.available_width().min(th.colonne + 40.0);
         let mut a_envoyer = false;
@@ -1413,6 +1435,15 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                             if bouton_rond(ui, &th, etiquette, th.accent, th.texte_sur_accent, !vide).on_hover_text(if travaille { "Mettre en file d'attente" } else { "Envoyer (Entrée)" }).clicked() && !vide {
                                 a_envoyer = true;
                             }
+                            let (etat_dictee, niveau_dictee) = (self.dictee.etat(), self.dictee.niveau());
+                            let astuce = match etat_dictee {
+                                crate::dictee::EtatDictee::Repos => "Dictée : parle, le texte s'écrit",
+                                crate::dictee::EtatDictee::Ecoute => "Arrêter la dictée",
+                                crate::dictee::EtatDictee::Transcription => "Transcription en cours…",
+                            };
+                            if bouton_micro(ui, &th, etat_dictee, niveau_dictee).on_hover_text(astuce).clicked() {
+                                self.dictee.basculer(ctx);
+                            }
                             if travaille {
                                 if bouton_rond(ui, &th, "■", th.danger, th.fond, true).on_hover_text("Stop (Échap)").clicked() {
                                     self.arreter();
@@ -1426,6 +1457,32 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                         });
                     });
                 });
+            // état de la dictée et erreurs, sous la zone de saisie
+            let mut effacer_erreur = false;
+            match self.dictee.etat() {
+                crate::dictee::EtatDictee::Ecoute => {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("J'écoute… clique sur le micro pour terminer").color(th.faible).size(12.5));
+                }
+                crate::dictee::EtatDictee::Transcription => {
+                    ui.add_space(4.0);
+                    ui.label(RichText::new("Transcription…").color(th.faible).size(12.5));
+                }
+                crate::dictee::EtatDictee::Repos => {
+                    if let Some(e) = &self.dictee.erreur {
+                        ui.add_space(4.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label(RichText::new(e).color(th.avert).size(12.5));
+                            if ui.small_button("✕").on_hover_text("Fermer").clicked() {
+                                effacer_erreur = true;
+                            }
+                        });
+                    }
+                }
+            }
+            if effacer_erreur {
+                self.dictee.erreur = None;
+            }
         });
         ui.add_space(8.0);
         if a_interrompre {
@@ -1733,6 +1790,38 @@ fn bouton_rond(ui: &mut egui::Ui, th: &Theme, symbole: &str, fond: Color32, text
     resp
 }
 
+/// Le bouton micro de la dictée : icône plate aux couleurs du thème ; le survol ne change que des couleurs, la taille est fixe.
+fn bouton_micro(ui: &mut egui::Ui, th: &Theme, etat: crate::dictee::EtatDictee, niveau: f32) -> egui::Response {
+    use crate::dictee::EtatDictee;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(34.0, 34.0), egui::Sense::click());
+    let actif = etat == EtatDictee::Ecoute;
+    let (fond, icone) = if actif {
+        (th.accent, th.texte_sur_accent)
+    } else if resp.hovered() && etat == EtatDictee::Repos {
+        (th.carte_survol, th.texte)
+    } else {
+        (Color32::TRANSPARENT, th.faible)
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 10.0, fond);
+    let c = rect.center() + egui::vec2(0.0, -1.5);
+    p.rect_filled(egui::Rect::from_center_size(c + egui::vec2(0.0, -3.5), egui::vec2(8.0, 12.0)), 4.0, icone);
+    let arc: Vec<egui::Pos2> = (0..=12).map(|k| {
+        let a = std::f32::consts::PI * k as f32 / 12.0;
+        egui::pos2(c.x + 7.0 * a.cos(), c.y - 1.5 + 7.0 * a.sin())
+    }).collect();
+    p.add(egui::Shape::line(arc, Stroke::new(1.5, icone)));
+    p.line_segment([c + egui::vec2(0.0, 5.5), c + egui::vec2(0.0, 9.0)], Stroke::new(1.5, icone));
+    p.line_segment([c + egui::vec2(-4.0, 9.0), c + egui::vec2(4.0, 9.0)], Stroke::new(1.5, icone));
+    if actif {
+        // niveau du micro : une fine barre sous l'icône
+        let l = 22.0 * niveau.clamp(0.0, 1.0);
+        let y = rect.bottom() - 3.5;
+        p.line_segment([egui::pos2(rect.center().x - l / 2.0, y), egui::pos2(rect.center().x + l / 2.0, y)], Stroke::new(2.0, icone));
+    }
+    resp
+}
+
 /// L'anneau « 34 % du contexte ».
 fn jauge(ui: &mut egui::Ui, th: &Theme, ratio: f32, tip: &str) {
     let (rect, resp) = ui.allocate_exact_size(egui::vec2(48.0, 24.0), egui::Sense::hover());
@@ -2007,6 +2096,7 @@ impl eframe::App for App {
     fn ui(&mut self, root: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &root.ctx().clone();
         self.traiter_evenements(ctx);
+        self.api_traiter(ctx);
         self.suivre_theme(ctx);
         self.moteur_automatisations(ctx);
         let th = self.theme;
@@ -2067,6 +2157,8 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        self.dictee.arreter_tout();
+        crate::api_studio::supprimer_api_json(&stockage::dossier());
         if let Some(g) = &self.generation {
             g.stop.store(true, Ordering::Relaxed);
         }

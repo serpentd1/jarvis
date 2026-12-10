@@ -4,7 +4,12 @@
 
 mod activite;
 mod agents;
+mod api_app;
+mod api_studio;
 mod app;
+mod capture;
+mod dictee;
+mod transcription;
 mod automatisations;
 mod autorisations;
 mod bots;
@@ -145,12 +150,20 @@ fn main() -> eframe::Result {
         renderer: eframe::Renderer::Glow,
         ..Default::default()
     };
-    eframe::run_native(
+    // serveur local « API Studio » : lance tout de suite (api.json est écrit avant la fenêtre), seulement par la 1re instance
+    let reveil: std::sync::Arc<std::sync::Mutex<Option<egui::Context>>> = Default::default();
+    let (api_serveur, api_liaison) = demarrer_api(&reveil);
+    let reveil2 = reveil.clone();
+    let resultat = eframe::run_native(
         "Jarvis Studio",
         options,
         Box::new(|cc| {
             polices(&cc.egui_ctx);
             let mut a = app::App::new(&cc.egui_ctx);
+            *reveil2.lock().unwrap_or_else(|e| e.into_inner()) = Some(cc.egui_ctx.clone());
+            if let Some((rx, occupe)) = api_liaison {
+                a.api_brancher(rx, occupe);
+            }
             if std::env::args().any(|x| x == "--demo-activite") {
                 a.demo_activite(&cc.egui_ctx);
             }
@@ -165,5 +178,24 @@ fn main() -> eframe::Result {
             }
             Ok(Box::new(Enveloppe { app: a, reduire: reduit }))
         }),
-    )
+    );
+    // fermeture : le serveur s'arrête et api.json disparaît (seulement s'il est à nous)
+    drop(api_serveur);
+    api_studio::supprimer_api_json(&stockage::dossier());
+    resultat
+}
+
+/// Lance le serveur « API Studio » (1re instance seulement) et écrit api.json. Renvoie le serveur et le lien avec l'appli.
+#[allow(clippy::type_complexity)]
+fn demarrer_api(reveil: &std::sync::Arc<std::sync::Mutex<Option<egui::Context>>>) -> (Option<api_studio::Serveur>, Option<(std::sync::mpsc::Receiver<api_app::Cmd>, std::sync::Arc<std::sync::atomic::AtomicBool>)>) {
+    let dossier = stockage::dossier();
+    if !api_studio::premiere_instance(&dossier) {
+        return (None, None);
+    }
+    let Ok(jeton) = api_studio::nouveau_jeton() else { return (None, None) };
+    let (pont, rx, occupe) = api_app::PontApp::creer(reveil.clone());
+    match api_studio::demarrer(pont, std::sync::Arc::new(dictee::OreilleReelle::default()), jeton.clone(), api_studio::PORT_DEBUT..=api_studio::PORT_FIN) {
+        Ok(s) if api_studio::ecrire_api_json(&dossier, s.port, &jeton).is_ok() => (Some(s), Some((rx, occupe))),
+        _ => (None, None),
+    }
 }

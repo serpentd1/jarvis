@@ -88,6 +88,8 @@ pub enum Decision {
 
 /// Une demande d'accord en attente. `reponse` : le fil qui attend la décision (None pour la démo).
 pub struct Demande {
+    /// Identifiant unique (l'API Studio s'en sert pour répondre à la bonne demande).
+    pub id: u64,
     pub outil: String,
     pub niveau: Niveau,
     pub detail: String,

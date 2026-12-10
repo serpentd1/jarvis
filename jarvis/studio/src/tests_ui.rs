@@ -142,6 +142,28 @@ fn reglages_stables() {
     }
 }
 
+/// La zone de saisie avec le bouton micro : au repos, à l'écoute (niveau), en transcription, et avec un message d'erreur.
+#[test]
+fn saisie_avec_micro_stable() {
+    use crate::dictee::EtatDictee;
+    let cas = [
+        ("micro-repos", EtatDictee::Repos, 0.0, None),
+        ("micro-ecoute", EtatDictee::Ecoute, 0.6, None),
+        ("micro-transcription", EtatDictee::Transcription, 0.0, None),
+        ("micro-erreur", EtatDictee::Repos, 0.0, Some("Le micro est bloqué par Windows. Ouvre Paramètres > Confidentialité et sécurité > Microphone.")),
+    ];
+    for (nom, etat, niveau, erreur) in cas {
+        balayer(
+            nom,
+            nouveau(move |a, _| {
+                avec_conversation(a);
+                a.saisie = "Un texte déjà écrit".into();
+                a.dictee.simuler(etat, niveau, erreur);
+            }),
+        );
+    }
+}
+
 #[test]
 fn assistant_premier_lancement_stable() {
     balayer("assistant", nouveau(|a, _| a.reglages.assistant_fait = false));
