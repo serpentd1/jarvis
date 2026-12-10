@@ -231,6 +231,16 @@ pub fn target(r: &R) -> (Mode, f32, f32) {
         Mode::Toast => (440.0, 68.0),
         Mode::Jarvis => (470.0, 64.0),
         Mode::Ring => (470.0, 118.0),
+        Mode::Agent => {
+            use crate::agent_ile::Phase;
+            let e = crate::agent_ile::etat();
+            let h = match e.phase {
+                Phase::Reponse | Phase::Erreur => crate::agent_ile::hauteur(agent_lignes(r, &e.texte).len(), false),
+                Phase::Accord => crate::agent_ile::hauteur(agent_lignes(r, &e.texte).len(), true),
+                _ => 64.0,
+            };
+            (crate::agent_ile::LARGEUR, h.max(64.0))
+        }
         Mode::Main | Mode::View if crate::island_big::is_big(r) => crate::island_big::big_size(c),
         Mode::Main | Mode::View if c.layout == 0 => (CARDS_W, CARDS_H),
         Mode::Main => main_size(c),
@@ -304,6 +314,7 @@ pub fn fx_interval(r: &R) -> Option<u32> {
         || (open && c.weather_anim && (c.m_weather || c.layout == 0))
         || (open && c.clock_color == 2)
         || mode == Mode::Jarvis
+        || mode == Mode::Agent
         || (c.jarvis_show && r.jarvis.online() && r.jarvis.state != "repos")
         || mode == Mode::Ring
         || (r.st.slide > 0.0 && r.st.slide < 1.0)
@@ -685,6 +696,7 @@ pub fn render(r: &R) -> Option<(Pixmap, i32, i32, Vec<Hit>)> {
                 Mode::Toast => toast(&mut cx, r, tw, th),
                 Mode::Jarvis => jarvis_bar(&mut cx, r, tw, th),
                 Mode::Ring => ringing(&mut cx, r, tw),
+                Mode::Agent => agent_bar(&mut cx, r, tw, th),
                 Mode::Main | Mode::View if crate::island_big::is_big(r) => crate::island_big::big_view(&mut cx, r, tw, th),
                 Mode::Main | Mode::View if c.layout == 0 => crate::island_cards::cards_view(&mut cx, r, tw, th),
                 Mode::Main => main_view(&mut cx, r, tw),
@@ -1106,6 +1118,13 @@ pub(crate) fn pill(c: &mut Ctx, r: &R, w: f32, h: f32) {
         c.text(Wt::Semibold, 13.0, xr - tw, base, col, &txt);
         crate::island_cards::icon(c, Tab::Printer, xr - tw - 15.0, h / 2.0, col);
         xr -= tw + 32.0;
+    }
+    // bouton « Agent » : parler à l'agent IA de Studio (dernier élément du bloc de droite, s'il y a la place)
+    if x + 36.0 < xr {
+        let cx = xr - 11.0;
+        agent_icone(c, cx, h / 2.0 + 0.5, 0.95, t.fg2);
+        c.hit(cx - 13.0, 0.0, 26.0, h, Action::Ile(A_AGENT));
+        xr -= 30.0;
     }
     // badges au milieu
     let n = important_mails(r.d, cf).len();
@@ -2420,4 +2439,106 @@ pub(crate) fn micro_glyph(c: &mut Ctx, cx: f32, cy: f32, k: f32, col: Rgba) {
     c.line(cx - 2.0 * k, cy + 3.2 * k, cx + 2.0 * k, cy + 3.2 * k, w, col);
     c.line(cx, cy + 3.2 * k, cx, cy + 6.5 * k, w, col);
     c.line(cx - 3.0 * k, cy + 6.5 * k, cx + 3.0 * k, cy + 6.5 * k, w, col);
+}
+
+// ---------- Agent IA de Studio dans la petite île ----------
+
+/// Largeur du texte de la réponse dans la bande de l'agent.
+const AGENT_X: f32 = 50.0;
+const AGENT_TEXTE: f32 = 12.5;
+
+/// La réponse découpée en lignes (au plus `agent_ile::MAX_LIGNES`, la dernière tronquée par « … »).
+pub(crate) fn agent_lignes(r: &R, texte: &str) -> Vec<String> {
+    let tf = r.c().text_size.clamp(0.7, 1.4);
+    let larg = crate::agent_ile::LARGEUR - AGENT_X - 18.0;
+    let mesure = |s: &str| r.fonts.measure(Wt::Regular, AGENT_TEXTE * tf, s, 0.0);
+    let mots: Vec<&str> = texte.split_whitespace().collect();
+    let mut lignes: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < mots.len() {
+        if lignes.len() == crate::agent_ile::MAX_LIGNES {
+            // trop long : la dernière ligne reprend tout le reste et se termine par « … »
+            let dernier = lignes.pop().unwrap_or_default();
+            let reste = format!("{dernier} {}", mots[i..].join(" "));
+            lignes.push(r.fonts.ellipsize(Wt::Regular, AGENT_TEXTE * tf, &reste, larg));
+            break;
+        }
+        let mut ligne = mots[i].to_string();
+        i += 1;
+        while i < mots.len() {
+            let cand = format!("{ligne} {}", mots[i]);
+            if mesure(&cand) > larg {
+                break;
+            }
+            ligne = cand;
+            i += 1;
+        }
+        lignes.push(ligne);
+    }
+    lignes
+}
+
+/// Bande de l'agent : en haut l'état (et ce que tu as dit), dessous la réponse ou la question, en bas [Oui] [Non].
+pub(crate) fn agent_bar(c: &mut Ctx, r: &R, w: f32, h: f32) {
+    use crate::agent_ile::Phase;
+    let t = c.t;
+    let e = crate::agent_ile::etat();
+    c.hit(0.0, 0.0, w, h, Action::Ile(A_AGENT));
+    agent_icone(c, 28.0, 26.0, 1.15, t.accent);
+    let (label, col) = match e.phase {
+        Phase::Ecoute => ("J'écoute…", t.fg),
+        Phase::Reflechit => ("Jarvis réfléchit…", t.fg),
+        Phase::Reponse => ("Jarvis", t.fg),
+        Phase::Accord => ("J'ai besoin de ton accord", t.fg),
+        Phase::Erreur => ("Agent indisponible", RED),
+        Phase::Repos => ("", t.fg),
+    };
+    let x = AGENT_X;
+    let y1 = 30.0;
+    let lw = c.text(Wt::Semibold, 13.5, x, y1, col, label);
+    // droite : « Arrêter » pendant que ça tourne, « Fermer » une fois fini
+    let bouton = match e.phase {
+        Phase::Ecoute | Phase::Reflechit => Some("Arrêter"),
+        Phase::Reponse | Phase::Erreur => Some("Fermer"),
+        _ => None,
+    };
+    let mut droite = w - 18.0;
+    if let Some(b) = bouton {
+        let bw = c.measure(Wt::Semibold, 12.0, b) + 20.0;
+        droite -= bw;
+        chip(c, droite, 14.0, b, t.fg.a(0.1), t.fg, Some(Action::Ile(A_AGENT)));
+        droite -= 10.0;
+    }
+    if e.phase == Phase::Ecoute {
+        // trois points qui s'allument à tour de rôle (plat, sans lueur)
+        let k = (r.t() * 2.5) as usize % 3;
+        for i in 0..3 {
+            c.circle(x + lw + 10.0 + i as f32 * 8.0, y1 - 4.0, 2.2, t.fg.a(if i == k { 0.9 } else { 0.25 }));
+        }
+    } else if !e.toi.is_empty() && matches!(e.phase, Phase::Reflechit | Phase::Reponse | Phase::Accord) {
+        let toi = c.fit(Wt::Regular, 12.0, &format!("Toi : « {} »", e.toi), droite - x - lw - 12.0);
+        c.text(Wt::Regular, 12.0, x + lw + 12.0, y1, t.fg3, &toi);
+    }
+    if matches!(e.phase, Phase::Reponse | Phase::Erreur | Phase::Accord) {
+        let lignes = agent_lignes(r, &e.texte);
+        let fg = if e.phase == Phase::Erreur { t.fg2 } else { t.fg };
+        for (i, l) in lignes.iter().enumerate() {
+            c.text(Wt::Regular, AGENT_TEXTE, x, 52.0 + i as f32 * 17.0, fg, l);
+        }
+        if e.phase == Phase::Accord {
+            let by = 44.0 + lignes.len().max(1) as f32 * 17.0 - 2.0;
+            let ow = chip(c, x, by, "Oui", t.accent, WHITE, Some(Action::Ile(A_AGENT_OUI)));
+            chip(c, x + ow + 10.0, by, "Non", t.fg.a(0.12), t.fg, Some(Action::Ile(A_AGENT_NON)));
+        }
+    }
+}
+
+/// Petit robot plat (tête arrondie, deux yeux, antenne), centré en (cx, cy), à l'échelle `k`.
+pub(crate) fn agent_icone(c: &mut Ctx, cx: f32, cy: f32, k: f32, col: Rgba) {
+    c.line(cx, cy - 5.5 * k, cx, cy - 8.0 * k, 1.3 * k, col);
+    c.circle(cx, cy - 8.6 * k, 1.5 * k, col);
+    c.rr(cx - 7.0 * k, cy - 5.0 * k, 14.0 * k, 11.0 * k, 3.5 * k, col);
+    let fond = if c.t.dark { Rgba(0.09, 0.09, 0.10, 1.0) } else { WHITE };
+    c.circle(cx - 2.8 * k, cy, 1.5 * k, fond);
+    c.circle(cx + 2.8 * k, cy, 1.5 * k, fond);
 }

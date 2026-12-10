@@ -75,3 +75,16 @@ pub fn ouvrir_studio(envoyer: Option<&str>) {
         erreur(&format!("Impossible de lancer Jarvis Studio : {e}"));
     }
 }
+
+/// Lance Studio réduit (`--reduit`, sans fenêtre au premier plan) pour l'agent de l'île.
+/// Si la fenêtre de Studio existe déjà, on ne relance rien (une seule instance) : l'appelant attend simplement api.json.
+pub fn ouvrir_studio_reduit() -> Result<(), String> {
+    unsafe {
+        if !FindWindowW(null(), large(TITRE).as_ptr()).is_null() {
+            return Ok(());
+        }
+    }
+    let exe = trouver_exe().ok_or_else(|| "Jarvis Studio est introuvable (compile-le dans jarvis\\studio).".to_string())?;
+    let dossier = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
+    std::process::Command::new(&exe).current_dir(&dossier).arg("--reduit").spawn().map(|_| ()).map_err(|e| format!("Impossible de lancer Jarvis Studio : {e}"))
+}

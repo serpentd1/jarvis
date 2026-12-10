@@ -381,3 +381,16 @@ mod tests {
         assert_eq!(super::strip_think("Salut"), "Salut");
     }
 }
+
+/// Fait dire `texte` par la voix de Jarvis (POST /dire), dans un fil à part. Sans effet si l'IA est coupée ou si
+/// JarvisVoix ne tourne pas : la réponse reste alors affichée seulement.
+pub fn dire(texte: String) {
+    if texte.trim().is_empty() || crate::ia::coupee() {
+        return;
+    }
+    std::thread::spawn(move || {
+        if let Err(e) = post("/dire", json!({"texte": texte}), 5) {
+            crate::sys::log(&format!("Agent : voix indisponible ({e})"));
+        }
+    });
+}

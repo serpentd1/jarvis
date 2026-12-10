@@ -234,6 +234,8 @@ pub enum Msg {
     MailBody(String, Result<String, String>),
     /// Niveau de l'IA demandé à la voix : 0 complète, 1 semi, 2 coupée.
     IaNiveau(u8),
+    /// L'état de l'agent de l'île a changé (agent_ile) : redessiner.
+    AgentMaj,
 }
 
 /// Envoie un message à la fenêtre principale et la réveille.

@@ -82,6 +82,11 @@ pub const A_MEM_TYPE: u8 = 63;
 pub const A_MEM_SEARCH_CLEAR: u8 = 64;
 /// Ouvre (ou ramène devant) l'appli Jarvis Studio.
 pub const A_OPEN_STUDIO: u8 = 65;
+/// Bouton « Agent » de la petite île : parler à l'agent IA de Studio (clic pendant l'écoute = arrêter d'écouter, pendant le travail = l'arrêter).
+pub const A_AGENT: u8 = 66;
+/// Réponses [Oui] / [Non] à une demande d'accord de l'agent.
+pub const A_AGENT_OUI: u8 = 67;
+pub const A_AGENT_NON: u8 = 68;
 /// IleN : vue (n = View), devoir choisi, devoir fait, mail choisi, minuteur +n s, pause/suppression minuteur n, note choisie.
 pub const N_VIEW: u8 = 1;
 pub const N_HW: u8 = 2;
@@ -241,6 +246,8 @@ pub enum Mode {
     Toast,
     Jarvis,
     Ring,
+    /// L'agent IA de Studio occupe l'île (écoute, réflexion, réponse, accord).
+    Agent,
     Main,
     View,
 }
@@ -1007,6 +1014,8 @@ impl Island {
     pub fn mode(&self, ring: bool, jarvis: bool, c: &IleCfg) -> Mode {
         if ring {
             Mode::Ring
+        } else if crate::agent_ile::actif() {
+            Mode::Agent
         } else if self.want || self.typing || c.always_open {
             if self.view == View::Main { Mode::Main } else { Mode::View }
         } else if self.toast.is_some() {

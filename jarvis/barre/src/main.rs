@@ -42,6 +42,8 @@ mod pouvoirs;
 mod pronote;
 mod settings;
 mod studio;
+mod studio_api;
+mod agent_ile;
 mod sys;
 mod telephone;
 mod widgets;
@@ -910,6 +912,15 @@ impl App {
                 }
                 Msg::MailBody(id, r) => self.mail_body(id, r),
                 Msg::IaNiveau(n) => self.ia_niveau(n as usize),
+                Msg::AgentMaj => {
+                    if agent_ile::actif() {
+                        self.ile_wake();
+                    }
+                    self.ile_anim();
+                    self.ile_fullscreen_check();
+                    self.ile_set_watch();
+                    self.ile_render();
+                }
                 Msg::Phone(p) => self.on_phone(p),
                 Msg::JData(name, r) => self.on_jdata(name, r),
                 Msg::PNotify(k, t, b) => {
@@ -1489,7 +1500,7 @@ impl App {
     /// Toutes les secondes (île visible) ou 20 fois par seconde (île cachée, simple suivi de la souris) :
     /// cache l'île après N s sans survol, la fait revenir quand la souris reste collée en haut.
     fn ile_watch(&mut self) {
-        let busy = self.ring.is_some() || self.jarvis.active();
+        let busy = self.ring.is_some() || self.jarvis.active() || agent_ile::actif();
         let c = &self.cfg.ile;
         let Some(st) = &mut self.ile else { return };
         let now = std::time::Instant::now();
@@ -2025,7 +2036,7 @@ impl App {
         let plein = c.hide_fullscreen && island::fullscreen_app();
         let fs = plein || (c.hide_maximized && island::maximized_app());
         // exceptions : sonnerie, notification, Jarvis actif, saisie, île ouverte, coup d'œil par le haut
-        let keep = self.ring.is_some() || self.jarvis.active();
+        let keep = self.ring.is_some() || self.jarvis.active() || agent_ile::actif();
         let Some(st) = &mut self.ile else { return };
         let hide = fs && !(keep || st.toast.is_some() || st.typing || st.want || st.peek);
         let plein_change = st.plein_ecran != plein;
@@ -2099,8 +2110,22 @@ impl App {
             self.ile_wake();
             return;
         }
+        if self.ring.is_none() && agent_ile::actif() {
+            // l'agent occupe l'île : seuls ses boutons répondent
+            match self.ile_hit(x, y) {
+                Some(Action::Ile(island::A_AGENT)) => agent_ile::cliquer(&self.out),
+                Some(Action::Ile(island::A_AGENT_OUI)) => agent_ile::repondre_accord(&self.out, true),
+                Some(Action::Ile(island::A_AGENT_NON)) => agent_ile::repondre_accord(&self.out, false),
+                _ => {}
+            }
+            return;
+        }
         let open = st.want || self.cfg.ile.always_open || st.typing;
         if !open && self.ring.is_none() && st.toast.is_none() {
+            if matches!(self.ile_hit(x, y), Some(Action::Ile(island::A_AGENT))) && !dbl {
+                agent_ile::cliquer(&self.out);
+                return;
+            }
             // pilule fermée : clic sur l'indicateur de Jarvis = parler, ailleurs = ouvrir
             if matches!(self.ile_hit(x, y), Some(Action::Ile(island::A_JARVIS_LISTEN))) && !dbl {
                 jarvis_link::fire("/ecouter", serde_json::json!({}));
