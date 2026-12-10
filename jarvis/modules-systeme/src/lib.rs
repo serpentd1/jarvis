@@ -7,6 +7,7 @@
 pub mod barre;
 pub mod clavier;
 pub mod controle;
+pub mod minuteur;
 pub mod systeme;
 pub mod machine;
 pub mod pc;
@@ -17,7 +18,11 @@ use jarvis_registre::Module;
 
 /// Les modules de ce lot, dans l'ordre d'installation (JarvisVoix les installe au demarrage).
 pub fn modules() -> Vec<Box<dyn Module>> {
-    vec![Box::new(clavier::Clavier::reel()), Box::new(systeme::Systeme::reel())]
+    vec![
+        Box::new(clavier::Clavier::reel()),
+        Box::new(systeme::Systeme::reel()),
+        Box::new(minuteur::Minuteurs::reel()),
+    ]
 }
 
 #[cfg(test)]
