@@ -297,7 +297,7 @@ fn page_fournisseurs(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: 
                 let mut enreg = false;
                 let mut oublier = false;
                 ui.horizontal(|ui| {
-                    ui.add(egui::TextEdit::singleline(&mut saisie).password(true).hint_text("Coller une clé").desired_width(300.0));
+                    crate::presse::champ_cle(ui, &mut saisie, d.id, "Coller une clé", 300.0, None);
                     let rempli = !saisie.trim().is_empty();
                     enreg = ui.add_enabled(rempli, egui::Button::new("Enregistrer")).clicked();
                     oublier = source == Some(cles::Source::Studio) && ui.button("Oublier").clicked();
@@ -338,7 +338,7 @@ fn page_fournisseurs(app: &mut App, ui: &mut egui::Ui, ctx: &egui::Context, th: 
             let mut saisie = app.saisie_cle.remove(id).unwrap_or_default();
             let (mut enreg, mut oublier) = (false, false);
             ui.horizontal(|ui| {
-                ui.add(egui::TextEdit::singleline(&mut saisie).password(true).hint_text("Coller une clé").desired_width(300.0));
+                crate::presse::champ_cle(ui, &mut saisie, id, "Coller une clé", 300.0, None);
                 enreg = ui.add_enabled(!saisie.trim().is_empty(), egui::Button::new("Enregistrer")).clicked();
                 oublier = source == Some(cles::Source::Studio) && ui.button("Oublier").clicked();
             });
@@ -1090,7 +1090,9 @@ pub fn assistant_premier_lancement(app: &mut App, ctx: &egui::Context) {
                             }
                         });
                         ui.add_space(6.0);
-                        ui.add(egui::TextEdit::singleline(&mut app.etat_reglages.wizard_cle).password(true).hint_text("Clé API").desired_width(f32::INFINITY).margin(egui::Margin::symmetric(10, 8)));
+                        ui.horizontal(|ui| {
+                            crate::presse::champ_cle(ui, &mut app.etat_reglages.wizard_cle, "wizard", "Clé API", f32::INFINITY, Some(egui::Margin::symmetric(10, 8)));
+                        });
                         let id = defs[app.etat_reglages.wizard_fournisseur].id;
                         ui.add_space(6.0);
                         let rempli = !app.etat_reglages.wizard_cle.trim().is_empty();

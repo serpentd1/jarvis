@@ -1404,6 +1404,7 @@ Sois dense et structuré (puces), sans rien inventer.\n\n{transcript}"
                             .hint_text(if travaille { "Jarvis travaille… tu peux continuer à écrire, ton message sera mis en file" } else { "Écris à Jarvis…   ( / pour les commandes )" })
                             .frame(egui::Frame::NONE),
                     );
+                    crate::presse::menu_texte(&r, &mut self.saisie, true, false);
                     if self.focus_saisie {
                         r.request_focus();
                         self.focus_saisie = false;

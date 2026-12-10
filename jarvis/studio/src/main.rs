@@ -23,6 +23,7 @@ mod ollama;
 mod modeles;
 mod outils;
 mod outils_pc;
+mod presse;
 mod pont_jarvis;
 mod reflexion;
 mod reglages_pages;

@@ -198,7 +198,7 @@ pub fn fenetre(app: &mut App, ctx: &egui::Context) {
             carte_etape(ui, &th, 3, "Clique sur « Copy Key »", "La clé commence en général par nvapi-. Garde-la pour toi : elle donne accès à ton compte.", |_| {});
             carte_etape(ui, &th, 4, "Colle-la ici, puis teste", "Les espaces et guillemets autour de la clé sont retirés tout seuls.", |ui| {
                 ui.horizontal(|ui| {
-                    let r = ui.add(egui::TextEdit::singleline(&mut app.tuto.cle).password(true).hint_text("nvapi-…").desired_width(260.0).margin(egui::Margin::symmetric(8, 6)));
+                    let r = crate::presse::champ_cle(ui, &mut app.tuto.cle, "tuto", "nvapi-…", 260.0, Some(egui::Margin::symmetric(8, 6)));
                     if r.changed() {
                         app.tuto.cle.retain(|c| !c.is_whitespace() && c != '"' && c != '\'');
                         app.tuto.enregistree = false;
